@@ -7,6 +7,13 @@ Sekcja danej wersji (od nagłówka `## [x.y.z]` do następnego) trafia automatyc
 na GitHubie, a wtyczka pokazuje ją na dekoderze w oknie „Aktualizacja wtyczki”. Dlatego wpisy są
 krótkie, po polsku i bez linków.
 
+## [2.1.2] - 2026-12-01
+
+### Poprawione
+
+- Aktualizacja dużej listy pokazuje postęp pobierania (ile MB pobrano), także przy programie TV.
+- „Pobierz program TV teraz” otwiera okno z postępem: źródło, liczba zapisanych audycji, pozostałe źródła.
+
 ## [2.1.1] - 2026-12-01
 
 ### Zmienione
@@ -180,5 +187,6 @@ Zmiany 1.1.2 weszły do wydania 2.0.0 (osobno nie były wydane).
 - Pierwsza wersja: polskie bukiety z jednej listy IPTV, VOD i seriale w bukietach, EPG przez
   EPGImport, picony, auto-aktualizacja, kopie zapasowe.
 
+[2.1.2]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.2
 [2.1.1]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.1
 [2.1.0]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.0

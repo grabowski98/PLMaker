@@ -137,6 +137,34 @@ def _report(progress, stage: str, done: int = 0, total: int = 0, text: str = "")
         logger.debug("Callback postepu: %s", log.mask(str(e)))
 
 
+class _TrackedProgress:
+    """Callback postepu, ktory pamieta ostatni etap - licznik MB pobierania doklada sie do jego tekstu
+    (duza lista kanalow albo EPG: bez tego ekran stal bez zmian az do konca pobierania)."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.last = None
+
+    @classmethod
+    def wrap(cls, progress):
+        if progress is None or isinstance(progress, cls):
+            return progress
+        return cls(progress)
+
+    def __call__(self, p):
+        self.last = p
+        self._inner(p)
+
+    def bytes_cb(self):
+        def cb(n):
+            p = self.last
+            if p is None:
+                return
+            base = (getattr(p, "text", "") or STAGE_TEXT.get(p.stage, p.stage)).split(" – pobrano ")[0]
+            self._inner(Progress(p.stage, p.done, p.total, "%s – pobrano %.1f MB" % (base, n / 1048576.0)))
+        return cb
+
+
 def _stage_progress(progress, stage: str):
     """Opakowanie callbacku postepu dla funkcji providera: wymusza etap i maskuje tekst."""
     if progress is None:
@@ -1329,6 +1357,12 @@ def _build(req: UpdateRequest, progress, cancel, ctx: _Ctx, res: BuildResult):
     ctx.source = si
     logger.info("Aktualizacja (%s): %s", req.mode, log.mask(si.masked()))
     http = provider.HttpClient(opts, cancel)
+    progress = _TrackedProgress.wrap(progress)
+    if progress is not None:
+        try:
+            http.on_bytes = progress.bytes_cb()
+        except AttributeError:      # atrapa klienta w testach
+            pass
     ctx.http = http
     _purge_cache(opts)
 

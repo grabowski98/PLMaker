@@ -486,6 +486,33 @@ def iter_file_lines(p: str, cancel=None) -> Iterator[str]:
     return _iter_text_lines(_iter_file_chunks(p, cancel), cancel)
 
 
+class _CountingChunks:
+    """Opakowanie strumienia kawalkow: co ~256 kB wola on_bytes(lacznie bajtow). close() przekazane dalej."""
+    STEP = 256 * 1024
+
+    def __init__(self, chunks, cb):
+        self._chunks = chunks
+        self._cb = cb
+
+    def __iter__(self):
+        total = 0
+        next_at = self.STEP
+        for c in self._chunks:
+            total += len(c)
+            if total >= next_at:
+                next_at = total + self.STEP
+                try:
+                    self._cb(total)
+                except Exception:  # noqa: BLE001 - postep nie moze przerwac pobierania
+                    pass
+            yield c
+
+    def close(self):
+        close = getattr(self._chunks, "close", None)
+        if close is not None:
+            close()
+
+
 class HttpClient:
     """Klient HTTP: requests (gdy jest) albo urllib; retry z backoffem, limit rozmiaru, cancel."""
 
@@ -498,6 +525,8 @@ class HttpClient:
         self.retries = max(0, int(self.options.retries or 0))
         self.verify = bool(self.options.verify_ssl)
         self._local = threading.local()
+        # on_bytes(n): licznik pobranych bajtow biezacego zapytania (postep na ekranie przy duzych listach)
+        self.on_bytes = None  # type: Optional[Callable[[int], None]]
         self.request_count = 0
         self._count_lock = threading.Lock()
 
@@ -654,9 +683,9 @@ class HttpClient:
         if not url.lower().startswith(("http://", "https://")):
             raise FetchError("Obslugiwane sa tylko adresy http:// i https://.", log.mask_url(url))
         self._local.ctype = ""
-        if requests is not None:
-            return self._open_requests(url)
-        return self._open_urllib(url)
+        chunks = self._open_requests(url) if requests is not None else self._open_urllib(url)
+        cb = self.on_bytes
+        return _CountingChunks(chunks, cb) if cb is not None else chunks
 
     def _with_retry(self, url: str, consume: Callable):
         attempts = self.retries + 1

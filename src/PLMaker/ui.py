@@ -3480,8 +3480,7 @@ class PLMakerSetupPage(SafeScreen, ConfigListScreen, Screen, _Base):
         except Exception as exc:  # noqa: BLE001
             self._message("Nie udało się uruchomić pobierania programu TV:\n%s" % _err_text(exc), "error")
             return
-        self._message(_st("EPG_IMPORT_STARTED", "Pobieranie programu TV rozpoczęte. Potrwa kilka minut."),
-                      "info", timeout=6)
+        uisafe.open_screen(self.session, None, PLMakerEpgProgress)
 
     # ------------------------------------------------------------------ S5 dostawca
     def _currentSource(self) -> SourceConfig:
@@ -4087,6 +4086,61 @@ class PLMakerGroupPage(SafeScreen, Screen, _Base):
 # ---------------------------------------------------------------------------
 # S17 Postep aktualizacji
 # ---------------------------------------------------------------------------
+class PLMakerEpgProgress(SafeScreen, Screen, _Base):
+    """Postep pobierania programu TV przez EPGImport (dziala w tle; EXIT zamyka okno, import trwa dalej)."""
+    SKIN_FHD = _PROGRESS_FHD
+    SKIN_HD = _scale_skin(_PROGRESS_FHD, _HD)
+    POLL_MS = 1000
+    START_GRACE = 15          # s: EPGImport moze ruszyc z opoznieniem
+
+    def __init__(self, session):
+        self.skin = _pick_skin(PLMakerEpgProgress)
+        Screen.__init__(self, session)
+        self.skinName = "PLMakerProgress"
+        self._initBase()
+        self._ticks = 0
+        self._seen_running = False
+        self._finished = False
+        self["stage"] = Label("Pobieranie programu TV (EPG)")
+        self["progress"] = ProgressBar()
+        self["counter"] = Label("")
+        self["text"] = Label("Uruchamianie...")
+        self["key_red"] = StaticText("Zamknij")
+        self["key_green"] = StaticText("")
+        self["key_yellow"] = StaticText("")
+        self["key_blue"] = StaticText("")
+        self["actions"] = action_map({"cancel": self.close, "red": self.close, "ok": self.close}, prio=-1)
+        self.setTitle("Program TV")
+        self._timer = self._newTimer(self._poll)
+        self.onLayoutFinish.append(lambda: self._timer.start(self.POLL_MS, False))
+
+    def _poll(self):
+        from . import epg
+        self._ticks += 1
+        running, text = epg.import_status()
+        if running:
+            self._seen_running = True
+            self["counter"].setText("%d:%02d" % divmod(self._ticks, 60))
+            self["text"].setText(text or "Pobieranie...")
+            try:
+                self["progress"].setValue((self._ticks * 3) % 100)   # brak znanej sumy - pasek "zyje"
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        if self._seen_running or self._ticks >= self.START_GRACE:
+            if not self._finished:
+                self._finished = True
+                self["stage"].setText("Program TV pobrany" if self._seen_running else "Program TV")
+                self["text"].setText((text + "\n" if text else "") +
+                                     ("Gotowe. Możesz zamknąć okno." if self._seen_running else
+                                      "Import nie ruszył albo już się zakończył."))
+                try:
+                    self["progress"].setValue(100 if self._seen_running else 0)
+                except Exception:  # noqa: BLE001
+                    pass
+                self._timer.stop()
+
+
 class PLMakerProgress(SafeScreen, Screen, _Base):
     SKIN_FHD = _PROGRESS_FHD
     SKIN_HD = _scale_skin(_PROGRESS_FHD, _HD)

@@ -402,10 +402,10 @@ def test_foreign_entry_in_main_menu_and_backups(gui, backend):
 def test_version_21():
     """Wydanie 2.1.0: nowsze niz 2.0.x; wersja w control zgodna z __version__."""
     from PLMaker import __version__, updater
-    assert __version__ == "2.1.1"
+    assert __version__ == "2.1.2"
     assert updater.compare_versions(__version__, "2.0.3") == 1
     with open(os.path.join(ROOT, "packaging", "CONTROL", "control"), encoding="utf-8") as f:
-        assert re.search(r"(?m)^Version: 2\.1\.1$", f.read())
+        assert re.search(r"(?m)^Version: 2\.1\.2$", f.read())
 
 
 def _build_mod():

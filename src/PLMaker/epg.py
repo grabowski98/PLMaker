@@ -961,6 +961,33 @@ def trigger_import() -> bool:
     return True
 
 
+def import_status():
+    """(trwa, tekst) importu EPGImport do okna postepu. Nigdy nie rzuca (cudzy plugin, rozne wersje)."""
+    try:
+        from Plugins.Extensions.EPGImport import plugin as epgplugin  # type: ignore
+        imp = getattr(epgplugin, "epgimport", None)
+        if imp is None:
+            return False, ""
+        running = bool(imp.isImportRunning())
+        lines = []
+        src = getattr(imp, "source", None)
+        desc = getattr(src, "description", "") if src is not None else ""
+        if desc:
+            lines.append("Źródło: %s" % desc)
+        try:
+            n = int(getattr(imp, "eventCount", 0) or 0)
+            if n:
+                lines.append("Zapisano audycji: %s" % format(n, ",").replace(",", " "))
+        except (TypeError, ValueError):
+            pass
+        left = getattr(imp, "sources", None)
+        if isinstance(left, list) and running:
+            lines.append("Pozostało źródeł: %d" % len(left))
+        return running, "\n".join(lines)
+    except Exception:  # noqa: BLE001
+        return False, ""
+
+
 def remove_files() -> List[str]:
     d = compat.path(compat.EPGIMPORT_DIR)
     removed: List[str] = []
