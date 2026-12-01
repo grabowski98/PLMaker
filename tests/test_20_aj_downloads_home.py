@@ -153,7 +153,10 @@ def test_gui_download_from_menu(ui, monkeypatch):
     start, films = _open_film(ui)
     films["actions"].actions["menu"]()
     ui.session.choose("Pobierz na dysk")
-    assert ui.session.top() is films                   # bez blokujacego okna
+    from conftest import dialog_kind
+    assert dialog_kind(ui.session.top()) == "MessageBox"   # 2.1.6: potwierdzenie w oknie (popup bywal niewidoczny)
+    ui.session.answer(True)
+    assert ui.session.top() is films
     mgr = dl.get_manager()
     assert mgr.snapshot() and mgr.snapshot()[0].status == "done"
     films["actions"].actions["cancel"]()
@@ -181,3 +184,32 @@ def test_no_poster_rows_left(ui):
         assert not hasattr(pdata, name)
     for name in ("HomeScreen", "PosterLoader", "rows_supported"):
         assert not hasattr(ui.mod, name)
+
+
+def test_leaving_player_while_downloading_asks_on_single_connection(ui, monkeypatch):
+    """2.1.6: konto z 1 polaczeniem - wyjscie z Playera nie przerywa pobierania bez pytania."""
+    from PLMaker import downloads as dl
+    from PLMaker import watchdog
+    mod = ui.mod
+    monkeypatch.setattr(watchdog, "cached_max_connections", lambda: 1)
+
+    class Job:
+        filename, total, percent = "Split.mkv", 100, 40
+    cancelled, results = [], []
+
+    class Mgr:
+        def active(self):
+            return Job()
+
+        def cancel(self, job):
+            cancelled.append(job)
+    monkeypatch.setattr(dl, "_manager", Mgr())
+    mod.ask_leave_while_downloading(ui.session, None, results.append)
+    ui.session.choose(mod.LEAVE_KEEP)
+    assert results == [False] and cancelled == []
+    mod.ask_leave_while_downloading(ui.session, None, results.append)
+    ui.session.choose(mod.LEAVE_TV)
+    assert results == [False, True] and len(cancelled) == 1
+    monkeypatch.setattr(watchdog, "cached_max_connections", lambda: 3)
+    mod.ask_leave_while_downloading(ui.session, None, results.append)
+    assert results == [False, True, True]                 # wiecej polaczen - bez pytania

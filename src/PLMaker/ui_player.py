@@ -1461,12 +1461,64 @@ def _downloads_running() -> str:
     return "%d%%" % job.percent if job.total else "pobieranie"
 
 
+DOWNLOAD_WHERE = "Postęp: Player → ekran startowy → „Pobrane”."
+LEAVE_TITLE = ("Trwa pobieranie%s. Konto pozwala na 1 połączenie naraz – włączenie kanału przerwie "
+               "pobieranie.")
+LEAVE_KEEP = "Zostaw pobieranie (bez kanału)"
+LEAVE_TV = "Włącz kanał i przerwij pobieranie"
+
+
+def _single_connection() -> bool:
+    try:
+        from . import watchdog
+        return watchdog.cached_max_connections() == 1
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def start_download(session, ctx, item):
-    """MENU → Pobierz: od razu do kolejki, komunikat w rogu ekranu (bez blokujacego okna)."""
+    """MENU → Pobierz: do kolejki i okno z potwierdzeniem (2.1.6: popup w rogu nie byl widoczny na kazdej
+    skorce). Konto z 1 polaczeniem: kanal TV w tle zatrzymany - inaczej pilnowanie obrazu wznawia kanal
+    i dostawca zrywa pobieranie."""
     job, text = _download_manager(ctx).add(pdata.safe_item(item) if item.get("kind") != KIND_EPISODE
                                            else dict(pdata.safe_item(item), title=item.get("title", "")))
-    compat.add_popup(text, "info" if job is not None else "error", 5)
+    if job is not None and _single_connection():
+        try:
+            session.nav.stopService()
+        except Exception as e:  # noqa: BLE001
+            _log.debug("Pobieranie: stopService: %s", _err_text(e))
+    if job is not None:
+        text = text + "\n\n" + DOWNLOAD_WHERE
+    uisafe.open_screen(session, None, MessageBox, log.mask(text),
+                       MessageBox.TYPE_INFO if job is not None else MessageBox.TYPE_ERROR, timeout=8)
     return job
+
+
+def ask_leave_while_downloading(session, ctx, go):
+    """Wyjscie z Playera przy aktywnym pobieraniu na koncie z 1 polaczeniem: go(restore_tv: bool)."""
+    try:
+        from . import downloads
+        mgr = downloads._manager
+        job = mgr.active() if mgr is not None else None
+    except Exception:  # noqa: BLE001
+        job, mgr = None, None
+    if job is None or not _single_connection():
+        go(True)
+        return
+    name = " „%s” (%d%%)" % (job.filename, job.percent) if job.total else " „%s”" % job.filename
+
+    def chosen(choice=None):
+        if choice and choice[1] == "tv":
+            try:
+                mgr.cancel(job)
+            except Exception as e:  # noqa: BLE001
+                _log.debug("Anulowanie pobierania: %s", _err_text(e))
+            go(True)
+        else:
+            go(False)          # EXIT tez zostawia pobieranie - nic nie ginie bez pytania
+
+    uisafe.open_screen(session, chosen, ChoiceBox, title=LEAVE_TITLE % name,
+                       list=[(LEAVE_KEEP, "keep"), (LEAVE_TV, "tv")])
 
 
 # ---------------------------------------------------------------------------
@@ -2894,9 +2946,14 @@ def open_player(session, callback=None):
 
     def closed(*args):
         client.cancel.set()
-        restore_service(session, prev)
-        if callback is not None:
-            callback()
+
+        def go(restore_tv):
+            if restore_tv:
+                restore_service(session, prev)
+            if callback is not None:
+                callback()
+
+        ask_leave_while_downloading(session, ctx, go)
 
     scr = uisafe.open_screen(session, closed, PlayerScreen, ctx, "start", ())
     try:   # 2.1.5: katalog do wyszukiwania laduje sie w tle (3 s po pierwszym rysowaniu), zanim ktos cos wpisze
