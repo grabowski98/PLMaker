@@ -2305,6 +2305,9 @@ def fetch_preview(client, item) -> dict:
     if kind == KIND_VOD and item.get("id") is not None:
         info = client.get_vod_info(item["id"]) or {}
         return dict((k, info[k]) for k in PREVIEW_KEYS if info.get(k))
+    if kind == KIND_SERIES and item.get("id") is not None:
+        sinfo = (client.get_series_info(item["id"], item.get("name", "")) or {}).get("info") or {}
+        return dict((k, sinfo[k]) for k in PREVIEW_KEYS if sinfo.get(k))
     if kind == KIND_EPISODE and item.get("series_id"):
         data = client.get_series_info(item["series_id"], item.get("series_name", "")) or {}
         sinfo = data.get("info") or {}

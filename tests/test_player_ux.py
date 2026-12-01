@@ -345,7 +345,7 @@ def test_lists_never_download_posters(ui, posters):
     _press(films, "blue")
     ui.session.run_timers(rounds=5)
     assert posters == []
-    assert ui.http.count("get_vod_info") == 0                     # bez szczegolow przy przewijaniu
+    assert ui.http.count("get_vod_info") <= 1                     # 2.1.4: opis tylko pozycji, na ktorej sie zatrzymano
 
 
 def test_detail_loads_one_poster_lazily(ui, posters):
@@ -459,3 +459,12 @@ def test_breadcrumbs_everywhere(ui):
     assert [c["name"] for c in cats.entries] == ["PL| SERIALE", "EN| SERIES"]
     _press(cats, "ok")
     assert ui.session.top().title == "Player › Seriale › SERIALE"
+
+
+def test_list_shows_full_plot_after_stopping(ui, posters):
+    """2.1.4: lista filmow - po zatrzymaniu na pozycji opis z get_vod_info w prawym panelu (bez okladek)."""
+    _start, films = _open_film(ui)
+    _press(films, "down")
+    ui.session.run_timers(rounds=5)
+    assert ui.http.count("get_vod_info") == 1 and posters == []
+    assert films["plot"].text not in ("", ui.mod.LOADING)

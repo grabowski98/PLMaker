@@ -159,6 +159,7 @@ EMPTY = "Pusto."
 _PLAYER_BUSY = "Inny odtwarzacz filmów jest otwarty – zamknij go i spróbuj ponownie."
 
 LANG_MODES = ("vod_cats", "series_cats", "vod", "series", "search")   # tu dziala filtr jezyka
+PLOT_MODES = ("vod", "series", "search", "favourites", "continue", "recent", "new_episodes")   # opis z get_*_info po prawej
 SORT_MODES = ("vod", "series")                                          # tu zielony = sortowanie
 STORE_MODES = ("continue", "recent", "favourites", "downloads", "search_home")
 
@@ -794,6 +795,11 @@ class PlayerScreen(SafeScreen, Screen):
 
     # --- podglad pozycji "Kontynuuj ogladanie" (start): bez sieci w watku GUI, 400 ms po ostatnim ruchu
     def _pvItem(self) -> Optional[dict]:
+        if self.mode in PLOT_MODES:          # 2.1.4: listy i wyniki - pelny opis po prawej (get_*_info)
+            row = self.current()
+            if row and row.get("kind") in (KIND_VOD, KIND_SERIES, KIND_EPISODE) and not row.get("plot"):
+                return row
+            return None
         row = self.current() if self.mode == "start" else None
         return row.get("item") if row and row.get("key") == "resume" else None
 
@@ -818,7 +824,8 @@ class PlayerScreen(SafeScreen, Screen):
         except Exception:  # noqa: BLE001
             pass
         self._pvPoster.reset()               # przerywa pobieranie poprzedniej okladki
-        self._pvShow(bool(it))
+        if self.mode not in PLOT_MODES:
+            self._pvShow(bool(it))
         if it is not None:
             self._pvTimer.start(PREVIEW_DELAY_MS, True)
 
@@ -830,6 +837,12 @@ class PlayerScreen(SafeScreen, Screen):
         if key != self._pvKey:
             return
         info = self._pvInfo.get(key)
+        if self.mode in PLOT_MODES:
+            if info is None:
+                compat.run_in_thread(pdata.fetch_preview, self.ctx.client, dict(it),
+                                     on_done=lambda res, k=key: self._pvDone(k, res),
+                                     on_error=lambda exc, k=key: self._pvFailed(k, exc))
+            return
         icon = (info or {}).get("icon") or it.get("icon") or ""
         if icon:
             self._pvPoster.request(icon)
@@ -848,6 +861,8 @@ class PlayerScreen(SafeScreen, Screen):
         if key != self._pvKey:
             return
         self._updateTexts()
+        if self.mode in PLOT_MODES:
+            return
         it = self._pvItem() or {}
         self._pvPoster.request(self._pvInfo[key].get("icon") or it.get("icon") or "")
 
@@ -885,6 +900,9 @@ class PlayerScreen(SafeScreen, Screen):
         if item is not None and self.mode not in ("start", "search_home", "vod_cats", "series_cats", "downloads"):
             facts = facts_text(item)
             plot = item.get("plot") or ""
+            if not plot and self.mode in PLOT_MODES and item.get("kind") in (KIND_VOD, KIND_SERIES, KIND_EPISODE):
+                k = pdata.item_key(item)
+                plot = (self._pvInfo.get(k) or {}).get("plot") or ("" if k in self._pvInfo else LOADING)
         elif item is not None and self.mode == "start" and item.get("key") == "resume":
             it = item["item"]
             pv, plot = pdata.resume_preview(it, self._pvInfo.get(pdata.item_key(it)))
