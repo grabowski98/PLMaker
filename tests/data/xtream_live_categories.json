@@ -1,0 +1,47 @@
+[
+ {
+  "category_id": "1",
+  "category_name": "PL| INFORMACYJNE",
+  "parent_id": 0
+ },
+ {
+  "category_id": "2",
+  "category_name": "PL| SPORT",
+  "parent_id": 0
+ },
+ {
+  "category_id": "3",
+  "category_name": "PL| VIP",
+  "parent_id": 0
+ },
+ {
+  "category_id": "4",
+  "category_name": "FOR ADULTS",
+  "parent_id": 0
+ },
+ {
+  "category_id": "5",
+  "category_name": "UK| GENERAL",
+  "parent_id": 0
+ },
+ {
+  "category_id": "6",
+  "category_name": "PL| MAX PPV",
+  "parent_id": 0
+ },
+ {
+  "category_id": "7",
+  "category_name": "PL| RADIO",
+  "parent_id": 0
+ },
+ {
+  "category_id": "8",
+  "category_name": "PL| REGIONALNE",
+  "parent_id": 0
+ },
+ {
+  "category_id": "9",
+  "category_name": "PL| OGOLNE",
+  "parent_id": 0
+ }
+]

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE tv SYSTEM "xmltv.dtd">
+<tv generator-info-name="syntetyczny">
+  <channel id="TVP.1.HD.pl">
+    <display-name lang="pl">TVP 1 HD</display-name>
+  </channel>
+  <channel id="TVP.1.pl">
+    <display-name lang="pl">TVP 1</display-name>
+  </channel>
+  <channel id="TVN.24.pl">
+    <display-name lang="pl">TVN 24</display-name>
+    <display-name lang="pl">TVN24 Biznes i Swiat &amp; Co</display-name>
+  </channel>
+  <channel id="Polsat.Sport.Premium.1.pl">
+    <display-name lang="pl">Polsat Sport Premium 1</display-name>
+  </channel>
+  <channel id="Canal+.Sport.pl">
+    <display-name lang="pl">CANAL+ Sport</display-name>
+  </channel>
+  <programme start="20261130060000 +0000" stop="20261130070000 +0000" channel="TVP.1.pl">
+    <title lang="pl">Teleexpress</title>
+  </programme>
+  <channel id="PoProgramie.pl">
+    <display-name lang="pl">Po Programie</display-name>
+  </channel>
+  <<< celowo uszkodzony XML - parser nie moze tu dojsc
+</tv>

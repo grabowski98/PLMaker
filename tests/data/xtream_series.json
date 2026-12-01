@@ -1,0 +1,38 @@
+[
+ {
+  "num": 1,
+  "name": "Serial Pierwszy",
+  "series_id": 1,
+  "cover": "http://example.invalid/s/1.jpg",
+  "releaseDate": "2020-01-01",
+  "last_modified": "1700000500",
+  "rating": "8",
+  "category_id": "20"
+ },
+ {
+  "num": 2,
+  "name": "Serial Drugi (2021)",
+  "series_id": "2",
+  "cover": "",
+  "last_modified": "1700000600",
+  "category_id": "20"
+ },
+ {
+  "num": 3,
+  "name": "Serial Zepsuty",
+  "series_id": 3,
+  "category_id": "20",
+  "year": "2019"
+ },
+ {
+  "num": 4,
+  "name": "English Show",
+  "series_id": 4,
+  "category_id": "21"
+ },
+ {
+  "num": 5,
+  "name": "Bez ID",
+  "category_id": "20"
+ }
+]

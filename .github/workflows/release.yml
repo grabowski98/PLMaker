@@ -1,0 +1,104 @@
+# Wydanie na tag v<wersja> (np. v2.0.0 albo v2.1.0-beta.1).
+#
+# 1. sprawdza, ze tag == __version__ w src/PLMaker/__init__.py, i wycina z CHANGELOG.md sekcje "## [<wersja>]";
+# 2. uruchamia testy;
+# 3. buduje enigma2-plugin-extensions-plmaker_<wersja>_all.ipk (packaging/build_ipk.py);
+# 4. liczy SHA256SUMS ("<sha256>  <nazwa pliku>", format sha256sum);
+# 5. tworzy wydanie GitHub z oboma plikami i opisem z CHANGELOG.md (wersja z "-" = pre-release).
+#
+# Nazwy zgodne z aktualizatorem wtyczki (src/PLMaker/updater.py): zasob pasujacy do
+# ^enigma2-plugin-extensions-plmaker_([^_/]+)_all\.ipk$ oraz plik SHA256SUMS, w ktorym linia z nazwa .ipk
+# zawiera 64-znakowy skrot hex. Aktualizator czyta /releases/latest (bez pre-release) albo liste wydan
+# (przy wlaczonych wersjach testowych) i pokazuje opis wydania na dekoderze.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Version and release notes
+        run: |
+          version=$(python -I -c 'import re,sys; t=open("src/PLMaker/__init__.py",encoding="utf-8").read(); m=re.search(r"^__version__\s*=\s*[\"\x27]([^\"\x27]+)[\"\x27]", t, re.M); print(m.group(1) if m else "")')
+          [ -n "$version" ] || { echo "brak __version__ w src/PLMaker/__init__.py"; exit 1; }
+          echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$' ||
+            { echo "wersja ${version} nie ma postaci x.y.z albo x.y.z-<pre>"; exit 1; }
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "tag ${GITHUB_REF_NAME} nie zgadza sie z __version__ ${version}"
+            exit 1
+          fi
+          # sekcja "## [<wersja>] ..." do nastepnego naglowka "## [", bez definicji linkow "[x]: url"
+          awk -v v="$version" '
+            index($0, "## [" v "]") == 1 { f = 1; next }
+            f && /^## \[/ { exit }
+            f && /^\[[^]]+\]: / { next }
+            f { print }
+          ' CHANGELOG.md > release-notes.md
+          grep -q '[^[:space:]]' release-notes.md ||
+            { echo "CHANGELOG.md nie ma sekcji ## [${version}]"; exit 1; }
+          prerelease=false
+          case "$version" in *-*) prerelease=true ;; esac
+          {
+            echo "VERSION=${version}"
+            echo "PRERELEASE=${prerelease}"
+          } >> "$GITHUB_ENV"
+          cat release-notes.md
+
+      - name: Install pytest
+        run: python -m pip install pytest==9.2.0
+
+      - name: Tests
+        run: python -m pytest tests -q
+
+      - name: Build ipk and SHA256SUMS
+        run: |
+          python packaging/build_ipk.py
+          ipk="enigma2-plugin-extensions-plmaker_${VERSION}_all.ipk"
+          [ -s "packaging/dist/${ipk}" ] || { echo "brak packaging/dist/${ipk}"; ls -l packaging/dist; exit 1; }
+          echo "$ipk" | grep -Eq '^enigma2-plugin-extensions-plmaker_[^_/]+_all\.ipk$' ||
+            { echo "nazwa ${ipk} nie pasuje do ASSET_RE aktualizatora"; exit 1; }
+          mkdir -p release
+          cp "packaging/dist/${ipk}" release/
+          (cd release && sha256sum "${ipk}" > SHA256SUMS)
+          cat release/SHA256SUMS
+          echo "IPK=${ipk}" >> "$GITHUB_ENV"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=""
+          if [ "${PRERELEASE}" = "true" ]; then flags="--prerelease"; fi
+          gh release create "${GITHUB_REF_NAME}" \
+            "release/${IPK}" "release/SHA256SUMS" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --verify-tag \
+            --title "PLMaker ${VERSION}" \
+            --notes-file release-notes.md \
+            ${flags}

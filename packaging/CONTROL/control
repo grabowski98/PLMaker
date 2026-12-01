@@ -1,0 +1,13 @@
+Package: enigma2-plugin-extensions-plmaker
+Version: 2.1.0
+Architecture: all
+Section: extra
+Priority: optional
+Maintainer: Grabowski98
+License: GPL-2.0-or-later
+Depends: enigma2, python3-core, python3-json, python3-xml, python3-twisted-web
+Recommends: python3-requests, enigma2-plugin-extensions-epgimport, enigma2-plugin-systemplugins-serviceapp, python3-pillow
+Replaces: enigma2-plugin-extensions-poliptv
+Conflicts: enigma2-plugin-extensions-poliptv
+Provides: enigma2-plugin-extensions-poliptv
+Description: PLMaker - Playlist Maker: polskie bukiety IPTV z EPG, piconami, VOD i serialami

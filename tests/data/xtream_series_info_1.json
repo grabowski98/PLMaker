@@ -1,0 +1,55 @@
+{
+ "seasons": [
+  {
+   "season_number": 1,
+   "name": "Sezon 1"
+  },
+  {
+   "season_number": 2,
+   "name": "Sezon 2"
+  }
+ ],
+ "info": {
+  "name": "Serial Pierwszy",
+  "cover": "",
+  "releaseDate": "2020-01-01",
+  "category_id": "20"
+ },
+ "episodes": {
+  "2": [
+   {
+    "id": "201",
+    "episode_num": 1,
+    "title": "Serial Pierwszy - S02E01 - Powrot",
+    "container_extension": "mkv",
+    "info": {
+     "duration": "00:45:00"
+    },
+    "season": 2,
+    "added": "1700000700"
+   }
+  ],
+  "1": [
+   {
+    "id": "102",
+    "episode_num": "2",
+    "title": "Serial Pierwszy - S01E02 - Drugi",
+    "container_extension": "mkv",
+    "info": {},
+    "season": 1,
+    "added": "1700000600"
+   },
+   {
+    "id": "101",
+    "episode_num": 1,
+    "title": "Serial Pierwszy - S01E01 - Pilot",
+    "container_extension": "mkv",
+    "info": {
+     "movie_image": "http://example.invalid/e/101.jpg"
+    },
+    "season": 1,
+    "added": "1700000500"
+   }
+  ]
+ }
+}

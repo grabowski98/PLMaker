@@ -1,0 +1,29 @@
+{
+ "user_info": {
+  "username": "testuser",
+  "password": "testpass",
+  "message": "Witaj",
+  "auth": 1,
+  "status": "Active",
+  "exp_date": "1893456000",
+  "is_trial": "0",
+  "active_cons": "0",
+  "created_at": "1700000000",
+  "max_connections": "2",
+  "allowed_output_formats": [
+   "m3u8",
+   "ts",
+   "rtmp"
+  ]
+ },
+ "server_info": {
+  "url": "example.invalid",
+  "port": "8080",
+  "https_port": "8443",
+  "server_protocol": "http",
+  "rtmp_port": "8880",
+  "timezone": "Europe/Warsaw",
+  "timestamp_now": 1764500000,
+  "time_now": "2026-11-30 12:00:00"
+ }
+}

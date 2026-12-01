@@ -1,0 +1,17 @@
+{
+ "user_info": {
+  "username": "testuser",
+  "password": "testpass",
+  "message": "",
+  "auth": 1,
+  "status": "Expired",
+  "exp_date": "1700000000",
+  "is_trial": "0",
+  "active_cons": "0",
+  "max_connections": "1"
+ },
+ "server_info": {
+  "url": "example.invalid",
+  "port": "8080"
+ }
+}

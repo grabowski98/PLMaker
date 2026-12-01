@@ -1,0 +1,9 @@
+#!/bin/sh
+# PLMaker - przed odinstalowaniem: usuwa pliki zrodel EPG PLMaker i (eksperymentalny) wpis feedu opkg.
+# Bukietow, /etc/enigma2/plmaker (sources.json) i piconow NIE rusza - do tego sluzy
+# "Usun bukiety PLMaker" w menu wtyczki (uzyj przed odinstalowaniem).
+if [ "$1" = "remove" ]; then
+	rm -f /etc/epgimport/plmaker.*
+	rm -f /etc/opkg/plmaker-feed.conf
+fi
+exit 0

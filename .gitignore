@@ -1,0 +1,31 @@
+# cudzy kod i surowy research - nigdy nie publikowac
+_ref/
+_research/
+# szkice logo (zostaja lokalnie); gotowe logo: brand/*.png, docs/logo.png
+brand/concepts/
+# prywatne instrukcje instalacji (adresy z sieci domowej)
+INSTALACJA-*.md
+# artefakty budowania
+dist/
+packaging/dist/
+*.ipk
+SHA256SUMS
+__pycache__/
+*.pyc
+.pytest_cache/
+# puste pliki-smieci w katalogu glownym
+/settings.py
+/test_migration.py
+/test_pages.py
+/ui.py
+# sekrety
+sources.json
+*.env
+.env
+# edytory i system
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+/ui_player.py

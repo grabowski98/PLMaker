@@ -1,0 +1,28 @@
+{
+ "seasons": [],
+ "info": {
+  "name": "Serial Drugi",
+  "category_id": "20"
+ },
+ "episodes": [
+  {
+   "id": "302",
+   "episode_num": 2,
+   "title": "Odcinek 2",
+   "container_extension": "mp4",
+   "season": 1
+  },
+  {
+   "id": "301",
+   "episode_num": 1,
+   "title": "Odcinek 1",
+   "container_extension": "",
+   "season": 1
+  },
+  {
+   "id": "bad",
+   "episode_num": 3,
+   "title": "Zly id"
+  }
+ ]
+}

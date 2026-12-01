@@ -1,0 +1,24 @@
+#!/bin/sh
+# PLMaker - po instalacji: katalog danych z prawami 0700. Bez restartu GUI.
+# Aktualizacja z 1.0.x (stara nazwa): KOPIA /etc/enigma2/poliptv -> /etc/enigma2/plmaker (bez cache, prawa
+# zachowane). Stary katalog zostaje do recznego usuniecia. Ustawienia, bukiety i pliki EPG przenosi
+# wtyczka przy pierwszym zaladowaniu (migrate_brand) - z kopia zapasowa i bez zmiany ID uslug.
+OLD=/etc/enigma2/poliptv
+NEW=/etc/enigma2/plmaker
+if [ -d "$OLD" ] && [ ! -e "$NEW" ]; then
+	mkdir -p "$NEW" && chmod 700 "$NEW"
+	for f in "$OLD"/*; do
+		[ -e "$f" ] || continue
+		case "${f##*/}" in
+			cache|epgimport_przed_plmaker) continue ;;
+		esac
+		cp -a "$f" "$NEW"/
+	done
+	echo "PLMaker: skopiowano dane z $OLD (stary katalog mozna usunac recznie)"
+fi
+mkdir -p "$NEW" && chmod 700 "$NEW"
+if [ -f "$NEW/sources.json" ]; then
+	chmod 600 "$NEW/sources.json"
+fi
+echo "Uruchom PLMaker z menu Wtyczki (bez restartu GUI pojawi sie po odswiezeniu listy wtyczek)"
+exit 0

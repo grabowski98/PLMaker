@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<tv generator-info-name="PolIPTV test">
+  <channel id="TVN24.pl"><display-name lang="pl">TVN24</display-name><icon src="http://example.invalid/i/tvn24.png"/></channel>
+  <channel id="TVN24.HD.pl"><display-name lang="pl">TVN24 HD</display-name></channel>
+  <channel id="Polsat.pl"><display-name lang="pl">Polsat</display-name></channel>
+  <channel id="PolsatSport1.pl"><display-name lang="pl">Polsat Sport 1</display-name></channel>
+  <channel id="PolsatSport2.pl"><display-name lang="pl">Polsat Sport 2</display-name></channel>
+  <channel id="Eurosport1.pl"><display-name lang="pl">Eurosport 1</display-name></channel>
+  <channel id="TVP3Rzeszow.pl"><display-name lang="pl">TVP3 Rzeszów</display-name></channel>
+  <channel id="AleKinoPlus.pl"><display-name lang="pl">Ale Kino+</display-name></channel>
+  <channel id="Discovery.pl"><display-name lang="pl">Discovery &amp; Science</display-name></channel>
+  <programme start="20261130060000 +0100" stop="20261130070000 +0100" channel="TVN24.pl"><title lang="pl">Wiadomosci</title></programme>
+  <channel id="PoProgramme.pl"><display-name lang="pl">Po Programme</display-name></channel>
+</tv>

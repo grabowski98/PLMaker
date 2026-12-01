@@ -1,0 +1,42 @@
+﻿#EXTM3U x-tvg-url="http://example.invalid:8080/xmltv.php?username=testuser&password=testpass"
+#EXTINF:-1 tvg-id="" tvg-name="### PL| INFORMACYJNE ###" tvg-logo="" group-title="PL| INFORMACYJNE",### PL| INFORMACYJNE ###
+http://example.invalid:8080/testuser/testpass/1000
+#EXTINF:-1 tvg-id="TVN24.pl" tvg-name="PL TVN24 HD" tvg-logo="http://example.invalid/logo/tvn24.png" group-title="PL| INFORMACYJNE" catchup="default" catchup-days="3",PL TVN24 HD
+http://example.invalid:8080/testuser/testpass/1001
+#EXTINF:-1 tvg-id="TVN24.pl" tvg-name="PL TVN24 RAW" tvg-logo="" group-title="PL| INFORMACYJNE",PL TVN24 RAW
+http://example.invalid:8080/testuser/testpass/1002
+#EXTINF:-1 tvg-id="Polsat.pl" tvg-name="PL POLSAT HD" tvg-logo="data:image/png;base64,AAAA" group-title="PL| OGOLNE, HD",PL POLSAT, HD
+http://example.invalid:8080/testuser/testpass/1003
+#EXTINF:-1 tvg-id="" tvg-name="PL VIP AlLE INO+ RAW" tvg-logo="" group-title="PL| VIP",
+http://example.invalid:8080/testuser/testpass/1004
+#EXTINF:-1 tvg-id="Eurosport1.pl" tvg-name="PL EUROSPORT 1 RAW" group-title="PL| SPORT",PL EUROSPORT 1 RAW
+http://example.invalid:8080/testuser/testpass/1005
+#EXTINF:-1 tvg-name="PL| MAX PPV 07 NO EVENT STREAMING" group-title="PL| MAX PPV",PL| MAX PPV 07 NO EVENT STREAMING
+http://example.invalid:8080/testuser/testpass/1006
+#EXTINF:-1 tvg-name="ADULT DORCEL RAW" group-title="FOR ADULTS",ADULT DORCEL RAW
+http://example.invalid:8080/testuser/testpass/1007
+#EXTINF:-1 tvg-id="BBCOne.uk" tvg-name="UK| BBC ONE" group-title="UK| GENERAL",UK| BBC ONE
+http://example.invalid:8080/testuser/testpass/1008
+#EXTINF:-1 tvg-id="" tvg-name="PL TVP3 RZESZOW",PL TVP3 RZESZOW
+#EXTGRP:PL| REGIONALNE
+http://example.invalid:8080/testuser/testpass/1009
+#EXTINF:-1 tvg-name="PL TVP3 GDANSK" group-title="PL| REGIONALNE",PL TVP3 GDANSK
+http://example.invalid:8080/testuser/testpass/1010
+#EXTINF:-1 tvg-name="PL RMF FM" group-title="PL| RADIO" radio="true",PL RMF FM
+http://example.invalid:8080/testuser/testpass/1011
+
+#EXTINF:-1 tvg-name="Film, ktory ma przecinek (2019)" tvg-logo="http://example.invalid/cover/1.jpg" group-title="VOD | PL LEKTOR",Film, ktory ma przecinek (2019)
+http://example.invalid:8080/movie/testuser/testpass/2001.mp4
+#EXTINF:-1 tvg-name="PL Komedia Testowa (2021) 4K" group-title="VOD | PL KOMEDIE",PL Komedia Testowa (2021) 4K
+http://example.invalid:8080/movie/testuser/testpass/2002.mkv
+#EXTINF:-1 tvg-name="Serial Testowy S01E02" group-title="SERIALE | PL",Serial Testowy S01 E02
+http://example.invalid:8080/series/testuser/testpass/3002.mkv
+#EXTINF:-1 tvg-name="Serial Testowy S01E01" group-title="SERIALE | PL",Serial Testowy S01E01
+http://example.invalid:8080/series/testuser/testpass/3001.mkv
+#EXTINF:-1 tvg-name="Inny Serial S02E05" group-title="SERIAL PL",Inny Serial - S02E05 - Finał
+http://cdn.example.invalid/vod/inny_serial_s02e05.mp4
+#EXTINF:-1 tvg-name="Film Z CDN" group-title="FILMY PL",Film Z CDN (2020)
+http://cdn.example.invalid/vod/film_z_cdn.mp4
+#EXTVLCOPT:http-user-agent=VLC
+#EXTINF:-1 tvg-id="test.hls" group-title="PL| OGOLNE",PL TEST HLS
+http://cdn.example.invalid/hls/test/index.m3u8

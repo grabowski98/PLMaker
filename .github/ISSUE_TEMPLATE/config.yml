@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Problem z bezpieczeństwem / Security problem
+    url: https://github.com/grabowski98/PLMaker/security/policy
+    about: Nie opisuj problemów z bezpieczeństwem w publicznym zgłoszeniu. / Do not post security details in a public issue. Read the policy first.
+  - name: FAQ i instrukcja (PL)
+    url: https://github.com/grabowski98/PLMaker#faq
+    about: Najczęstsze problemy (brak obrazu, brak EPG, log).
+  - name: FAQ and guide (EN)
+    url: https://github.com/grabowski98/PLMaker/blob/main/README.en.md#faq
+    about: Common problems (no picture, no TV guide, log).

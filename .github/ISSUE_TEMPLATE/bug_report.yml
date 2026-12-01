@@ -1,0 +1,101 @@
+name: Zgłoszenie błędu / Bug report
+description: Coś w PLMaker nie działa tak, jak opisano. / Something in PLMaker does not work as described.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Dziękuję za zgłoszenie. To projekt hobbystyczny: nie ma obietnicy odpowiedzi ani poprawki w określonym czasie. Pisz po polsku albo po angielsku.
+
+        **Zanim wyślesz:** nie wklejaj linku od dostawcy, adresu panelu, nazwy dostawcy, loginu ani hasła.
+        Nie załączaj plików `userbouquet.plmaker_*.tv`, `sources.json` ani `plmaker.sources.xml`.
+        Na zrzutach ekranu zasłoń adres dostawcy, daty z konta oraz adres i PIN panelu WWW.
+        Problem z bezpieczeństwem? Nie opisuj go tutaj, zobacz SECURITY.md.
+
+        ---
+
+        Thank you for the report. This is a hobby project: there is no promise of an answer or a fix within any time. Write in Polish or English.
+
+        **Before you post:** do not paste the provider link, panel address, provider name, username or password.
+        Do not attach `userbouquet.plmaker_*.tv`, `sources.json` or `plmaker.sources.xml`.
+        In screenshots, cover the provider address, account dates and the web panel address and PIN.
+        A security problem? Do not describe it here: see SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: Wersja PLMaker / PLMaker version
+      description: "PLMaker → Więcej opcji → Informacje i log (More options → Info and log)."
+      placeholder: "2.0.3"
+    validations:
+      required: true
+  - type: input
+    id: image
+    attributes:
+      label: Dekoder i obraz / Receiver and image
+      description: Model dekodera, obraz i jego wersja, wersja Pythona. / Receiver model, image and its version, Python version.
+      placeholder: "Zgemma H11.S, OpenATV 7.5.1, Python 3.12"
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Rodzaj źródła, bez linku! / Source type, no link!
+      options:
+        - panel Xtream (adres + login i hasło) / Xtream panel (address + username and password)
+        - link get.php / M3U
+        - plik M3U na dekoderze / M3U file on the receiver
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Czego dotyczy / Area
+      options:
+        - aktualizacja kanałów, bukiety / channel update, bouquets
+        - program TV (EPG) / TV guide (EPG)
+        - picony / picons
+        - PLMaker Player, archiwum TV, pobieranie / PLMaker Player, TV archive, downloads
+        - pilnowanie obrazu (watchdog), odtwarzanie / picture watchdog, playback
+        - aktualizacja wtyczki, instalacja / plugin update, installation
+        - ustawienia, kreator / settings, wizard
+        - kopie zapasowe, usuwanie bukietów / backups, removing bouquets
+        - funkcje eksperymentalne (2.1) / experimental features (2.1)
+        - inne / other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: Co się stało, a czego się spodziewałeś? / What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Jak to powtórzyć / Steps to reproduce
+      placeholder: |
+        1. Menu → Aktualizuj kanały
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log (zamaskowany) / Log (masked)
+      description: |
+        Fragment `/tmp/plmaker.log` z okolic błędu (także w Więcej opcji → Informacje i log). Poziom „szczegółowy” ustawisz w Ustawienia → Zaawansowane.
+        Dane dostępowe są w nim maskowane, ale **przejrzyj go przed wklejeniem**: zamień nazwę hosta dostawcy na `host.example` i usuń wszystko, co wygląda na login, hasło lub token.
+        Przy wywrotce Enigmy dołącz fragment `/home/root/logs/enigma2_crash_*.log` (lub `/media/hdd/enigma2_crash_*.log`) od linii `Traceback`, też po przejrzeniu.
+
+        The part of `/tmp/plmaker.log` around the error (also under More options → Info and log). The detailed level is under Settings → Advanced.
+        Credentials in it are masked, but **read it before you paste it**: replace the provider host name with `host.example` and remove anything that looks like a username, password or token.
+        If Enigma crashed, add the part of `/home/root/logs/enigma2_crash_*.log` (or `/media/hdd/enigma2_crash_*.log`) from the `Traceback` line, also after reading it.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Sprawdzenie / Checks
+      options:
+        - label: W zgłoszeniu, logu i zrzutach nie ma linku od dostawcy, adresu panelu, nazwy dostawcy, loginu, hasła ani tokenu. / The report, log and screenshots contain no provider link, panel address, provider name, username, password or token.
+          required: true
+        - label: Sprawdziłem FAQ w README. / I checked the FAQ in the README.

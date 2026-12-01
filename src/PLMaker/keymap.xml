@@ -1,0 +1,26 @@
+<!--
+	PLMaker - wlasna mapa klawiszy (UX_SPEC 2.2, D14).
+	OpenATV wczytuje ten plik sam z katalogu wtyczki (Components/PluginComponent.py).
+	Ekrany list: jedyna mapa akcji. Ekrany ConfigListScreen: tylko red/green/yellow/blue/info/cancel (prio -2).
+-->
+<keymap>
+	<map context="PLMakerActions">
+		<key id="KEY_OK" mapto="ok" flags="m" />
+		<key id="KEY_EXIT" mapto="cancel" flags="b" />
+		<key id="KEY_RED" mapto="red" flags="b" />
+		<key id="KEY_GREEN" mapto="green" flags="b" />
+		<key id="KEY_YELLOW" mapto="yellow" flags="b" />
+		<key id="KEY_BLUE" mapto="blue" flags="b" />
+		<key id="KEY_MENU" mapto="menu" flags="m" />
+		<key id="KEY_INFO" mapto="info" flags="m" />
+		<key id="KEY_EPG" mapto="info" flags="m" />
+		<key id="KEY_HELP" mapto="info" flags="m" />
+		<key id="KEY_UP" mapto="up" flags="mr" />
+		<key id="KEY_DOWN" mapto="down" flags="mr" />
+		<key id="KEY_LEFT" mapto="left" flags="mr" />
+		<key id="KEY_RIGHT" mapto="right" flags="mr" />
+		<key id="KEY_CHANNELUP" mapto="pageUp" flags="mr" />
+		<key id="KEY_CHANNELDOWN" mapto="pageDown" flags="mr" />
+		<key id="KEY_TEXT" mapto="text" flags="m" />
+	</map>
+</keymap>

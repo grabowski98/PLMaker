@@ -1,0 +1,5 @@
+# Dane testowe celowo z BOM i CRLF (test_provider.py) - bez konwersji koncow linii
+tests/data/m3u_plus_sample.m3u -text
+
+# Skrypty powloki uruchamiane na dekoderze - zawsze LF
+*.sh text eol=lf

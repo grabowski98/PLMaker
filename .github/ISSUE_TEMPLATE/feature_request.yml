@@ -1,0 +1,38 @@
+name: Propozycja funkcji / Feature request
+description: Pomysł na nową funkcję albo zmianę działania PLMaker. / An idea for a new feature or a change in how PLMaker works.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Sprawdź najpierw ROADMAP.md i docs/eksperymentalne.md: może pomysł już tam jest. Nie wklejaj linków od dostawcy ani danych dostępowych.
+        PLMaker zawsze pozostanie samym narzędziem: prośby o listy, kanały lub źródła będą zamykane.
+
+        Check ROADMAP.md and docs/eksperymentalne.en.md first: the idea may already be there. Do not paste provider links or credentials.
+        PLMaker will always stay a tool only: requests for lists, channels or sources will be closed.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Jaki problem to rozwiąże? / What problem would it solve?
+      placeholder: "Np. po każdej aktualizacji muszę ręcznie… / E.g. after every update I have to…"
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Jak to widzisz? / How do you see it?
+      description: Gdzie w menu, co się dzieje po naciśnięciu, jakie ustawienie domyślne. / Where in the menu, what happens on a key press, what the default is.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Inne rozwiązania, które rozważałeś / Alternatives you considered
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Sprawdzenie / Checks
+      options:
+        - label: Nie ma tu linku od dostawcy ani danych dostępowych. / There is no provider link or credentials here.
+          required: true
+        - label: Pomysł nie wymaga kopiowania kodu z projektów bez licencji. / The idea does not need code copied from unlicensed projects.

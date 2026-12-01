@@ -1,0 +1,140 @@
+# Wlasny feed opkg na GitHub Pages: https://grabowski98.github.io/PLMaker/feed
+#
+# Na dekoderze /etc/opkg/plmaker-feed.conf ("src/gz plmaker https://grabowski98.github.io/PLMaker/feed",
+# zapisuje go src/PLMaker/feed.py) - wtedy PLMaker aktualizuje sie przez "Aktualizacja oprogramowania".
+#
+# Wyzwalacze:
+#  - release: published - wydanie utworzone recznie (albo tokenem innym niz GITHUB_TOKEN);
+#  - workflow_run "Release" zakonczony sukcesem - release.yml tworzy wydanie tokenem GITHUB_TOKEN, a takie
+#    zdarzenia NIE uruchamiaja innych workflow (zasada GitHub), wiec bez tego feed nigdy by sie nie odswiezyl;
+#  - workflow_dispatch - recznie, dla podanego tagu (puste = najnowsze wydanie).
+# Do feedu trafiaja tylko wydania stabilne (pre-release pomijane - opkg upgrade nie moze dawac wersji testowych).
+# Pakiet: zasob .ipk z wydania (zgodny z SHA256SUMS); gdy go brak - budowany z tagu (build_ipk.py jest
+# deterministyczny). Wymaga: Settings -> Pages -> Source: "GitHub Actions". Deploy zastepuje cala strone Pages.
+name: Feed
+
+on:
+  release:
+    types: [published]
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag wydania (np. v2.0.0); puste = najnowsze wydanie stabilne"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    outputs:
+      skip: ${{ steps.tag.outputs.skip }}
+    steps:
+      - name: Resolve tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REL_TAG: ${{ github.event.release.tag_name }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          case "$EVENT" in
+            release) tag="$REL_TAG" ;;
+            workflow_run) tag="$RUN_BRANCH" ;;
+            *) tag="$INPUT_TAG" ;;
+          esac
+          if [ -z "$tag" ]; then
+            tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          fi
+          echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' ||
+            { echo "niepoprawny tag: ${tag}"; exit 1; }
+          pre=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)
+          skip=false
+          if [ "$pre" = "true" ]; then
+            echo "${tag} to pre-release - feed bez zmian"
+            skip=true
+          fi
+          echo "TAG=${tag}" >> "$GITHUB_ENV"
+          echo "skip=${skip}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out
+        if: steps.tag.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+
+      - name: Set up Python
+        if: steps.tag.outputs.skip != 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Tests
+        if: steps.tag.outputs.skip != 'true'
+        run: |
+          python -m pip install pytest==9.2.0
+          python -m pytest tests -q
+
+      - name: Get ipk (release asset, else build)
+        if: steps.tag.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p rel
+          if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir rel \
+               --pattern 'enigma2-plugin-extensions-plmaker_*_all.ipk' --pattern SHA256SUMS; then
+            (cd rel && sha256sum -c SHA256SUMS)
+          else
+            echo "brak zasobow wydania - buduje z tagu"
+            rm -rf rel && mkdir -p rel
+            python packaging/build_ipk.py --out rel
+          fi
+          ls -l rel
+          ipk=$(ls rel/enigma2-plugin-extensions-plmaker_*_all.ipk)
+          [ "$(echo "$ipk" | wc -l)" = "1" ] || { echo "oczekiwano jednego .ipk"; exit 1; }
+          echo "IPK=${ipk}" >> "$GITHUB_ENV"
+
+      - name: Generate feed
+        if: steps.tag.outputs.skip != 'true'
+        run: |
+          python packaging/make_feed.py --out site/feed --stamps "$IPK"
+          cp site/feed/index.html site/index.html
+          gunzip -c site/feed/Packages.gz | cmp - site/feed/Packages
+          ls -l site site/feed
+
+      - name: Upload Pages artifact
+        if: steps.tag.outputs.skip != 'true'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}feed/
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -1,0 +1,94 @@
+[
+ {
+  "num": 1,
+  "name": "PL Testowy Film (2019)",
+  "stream_type": "movie",
+  "stream_id": 2001,
+  "stream_icon": "http://example.invalid/cover/2001.jpg",
+  "rating": "7.1",
+  "added": "1700000100",
+  "category_id": "10",
+  "container_extension": "mkv",
+  "custom_sid": "",
+  "direct_source": ""
+ },
+ {
+  "num": 2,
+  "name": "PL Testowy Film (2019) 4K",
+  "stream_type": "movie",
+  "stream_id": 2002,
+  "stream_icon": "http://example.invalid/cover/2002.jpg",
+  "rating": "7.1",
+  "added": "1700000200",
+  "category_id": "10",
+  "container_extension": "mp4",
+  "custom_sid": "",
+  "direct_source": "",
+  "year": "2019"
+ },
+ {
+  "num": 3,
+  "name": "Inny Film Lektor",
+  "stream_type": "movie",
+  "stream_id": 2003,
+  "stream_icon": "http://example.invalid/cover/2003.jpg",
+  "rating": "7.1",
+  "added": "1700000300",
+  "category_id": "10",
+  "container_extension": "avi",
+  "custom_sid": "",
+  "direct_source": "",
+  "year": "2021-05-01"
+ },
+ {
+  "num": 4,
+  "name": "PL Komedia Testowa",
+  "stream_type": "movie",
+  "stream_id": 2004,
+  "stream_icon": "http://example.invalid/cover/2004.jpg",
+  "rating": "7.1",
+  "added": "1700000400",
+  "category_id": "11",
+  "container_extension": "",
+  "custom_sid": "",
+  "direct_source": "",
+  "year": "2022"
+ },
+ {
+  "num": 5,
+  "name": "Bez Pol",
+  "stream_id": 2005,
+  "category_id": "11"
+ },
+ {
+  "num": 6,
+  "name": "EN Some Movie 2018",
+  "stream_type": "movie",
+  "stream_id": 2006,
+  "stream_icon": "http://example.invalid/cover/2006.jpg",
+  "rating": "7.1",
+  "added": "1700000000",
+  "category_id": "12",
+  "container_extension": "mkv",
+  "custom_sid": "",
+  "direct_source": ""
+ },
+ {
+  "num": 7,
+  "name": "XXX Film Dla Doroslych",
+  "stream_type": "movie",
+  "stream_id": 2007,
+  "stream_icon": "http://example.invalid/cover/2007.jpg",
+  "rating": "7.1",
+  "added": "1700000000",
+  "category_id": "13",
+  "container_extension": "mp4",
+  "custom_sid": "",
+  "direct_source": ""
+ },
+ {
+  "num": 8,
+  "name": "Bez ID",
+  "category_id": "11"
+ }
+]

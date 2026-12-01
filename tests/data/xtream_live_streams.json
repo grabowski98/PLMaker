@@ -1,0 +1,203 @@
+[
+ {
+  "num": 1,
+  "name": "### PL| INFORMACYJNE ###",
+  "stream_type": "live",
+  "stream_id": 1000,
+  "stream_icon": "",
+  "epg_channel_id": "",
+  "added": "1700000000",
+  "category_id": "1",
+  "custom_sid": null,
+  "tv_archive": 0,
+  "direct_source": "",
+  "tv_archive_duration": 0
+ },
+ {
+  "num": 2,
+  "name": "PL TVN24 HD",
+  "stream_type": "live",
+  "stream_id": 1001,
+  "stream_icon": "http://example.invalid/logo/tvn24.png",
+  "epg_channel_id": "TVN24.pl",
+  "added": "1700000000",
+  "category_id": "1",
+  "custom_sid": null,
+  "tv_archive": 1,
+  "direct_source": "",
+  "tv_archive_duration": 0
+ },
+ {
+  "num": 3,
+  "name": "PL TVN24 RAW",
+  "stream_type": "live",
+  "stream_id": 1002,
+  "stream_icon": "",
+  "epg_channel_id": "TVN24.pl",
+  "added": "1700000000",
+  "category_id": "1",
+  "custom_sid": null,
+  "tv_archive": 0,
+  "direct_source": "",
+  "tv_archive_duration": 0
+ },
+ {
+  "num": 4,
+  "name": "PL POLSAT HD",
+  "stream_type": "live",
+  "stream_id": 1003,
+  "stream_icon": "",
+  "epg_channel_id": "Polsat.pl",
+  "added": "1700000000",
+  "category_id": "9",
+  "custom_sid": ":0:1:1A:2B:3C:0:0:0:0:",
+  "tv_archive": 0,
+  "direct_source": "",
+  "tv_archive_duration": 0
+ },
+ {
+  "num": 5,
+  "name": "PL VIP AlLE INO+ RAW",
+  "stream_type": "live",
+  "stream_id": 1004,
+  "stream_icon": "",
+  "epg_channel_id": "",
+  "added": "1700000000",
+  "category_id": "3",
+  "custom_sid": null,
+  "tv_archive": 0,
+  "direct_source": "",
+  "tv_archive_duration": 0
+ },
+ {
+  "num": 6,
+  "name": "PL EUROSPORT 1 RAW",
+  "stream_type": "live",
+  "stream_id": 1005,
+  "stream_icon": "",
+  "epg_channel_id": "Eurosport1.pl",
+  "added": "1700000000",
+  "category_id": "2",
+  "custom_sid": null,
+  "tv_archive": 0,
+  "direct_source": "",
+  "tv_archive_duration": 0
+ },
+ {
+  "num": 7,
+  "name": "PL| MAX PPV 07 NO EVENT STREAMING",
+  "stream_type": "live",
+  "stream_id": 1006,
+  "stream_icon": "",
+  "epg_channel_id": "",
+  "added": "1700000000",
+  "category_id": "6",
+  "custom_sid": null,
+  "tv_archive": 0,
+  "direct_source": "",
+  "tv_archive_duration": 0
+ },
+ {
+  "num": 8,
+  "name": "ADULT DORCEL RAW",
+  "stream_type": "live",
+  "stream_id": 1007,
+  "stream_icon": "",
+  "epg_channel_id": "",
+  "added": "1700000000",
+  "category_id": "4",
+  "custom_sid": null,
+  "tv_archive": 0,
+  "direct_source": "",
+  "tv_archive_duration": 0
+ },
+ {
+  "num": 9,
+  "name": "UK| BBC ONE",
+  "stream_type": "live",
+  "stream_id": 1008,
+  "stream_icon": "",
+  "epg_channel_id": "BBCOne.uk",
+  "added": "1700000000",
+  "category_id": "5",
+  "custom_sid": null,
+  "tv_archive": 0,
+  "direct_source": "",
+  "tv_archive_duration": 0
+ },
+ {
+  "num": 10,
+  "name": "PL TVP3 RZESZOW",
+  "stream_type": "live",
+  "stream_id": 1009,
+  "stream_icon": "",
+  "epg_channel_id": "",
+  "added": "1700000000",
+  "category_id": "8",
+  "custom_sid": null,
+  "tv_archive": 0,
+  "direct_source": "",
+  "tv_archive_duration": 0
+ },
+ {
+  "num": 11,
+  "name": "PL TVP3 GDANSK",
+  "stream_type": "live",
+  "stream_id": 1010,
+  "stream_icon": "",
+  "epg_channel_id": "",
+  "added": "1700000000",
+  "category_id": "8",
+  "custom_sid": null,
+  "tv_archive": 0,
+  "direct_source": "",
+  "tv_archive_duration": 0
+ },
+ {
+  "num": 12,
+  "name": "PL RMF FM",
+  "stream_type": "radio_streams",
+  "stream_id": 1011,
+  "stream_icon": "",
+  "epg_channel_id": "",
+  "added": "1700000000",
+  "category_id": "7",
+  "custom_sid": null,
+  "tv_archive": 0,
+  "direct_source": "",
+  "tv_archive_duration": 0
+ },
+ {
+  "name": "PL TVP INFO HD",
+  "stream_id": "1012"
+ },
+ {
+  "num": 14,
+  "name": "PL CANAL+ SPORT HD",
+  "stream_id": 1013,
+  "category_id": null,
+  "category_ids": [
+   2
+  ],
+  "added": null,
+  "stream_icon": null,
+  "epg_channel_id": null
+ },
+ {
+  "num": 15,
+  "name": "PL BEZ ID",
+  "category_id": "9"
+ },
+ {
+  "num": 16,
+  "name": "",
+  "stream_id": 1015,
+  "category_id": "9"
+ },
+ {
+  "num": 17,
+  "name": "PL ZLE ID",
+  "stream_id": "abc",
+  "category_id": "9"
+ }
+]

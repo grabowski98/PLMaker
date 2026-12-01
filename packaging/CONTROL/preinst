@@ -1,0 +1,30 @@
+#!/bin/sh
+# PLMaker - przed instalacja. Przy zastapieniu pakietu 1.0.x (enigma2-plugin-extensions-poliptv) jego prerm
+# usuwa /etc/epgimport/poliptv.* - zachowujemy je, zeby wtyczka przeniosla je pod nowa nazwe (migrate_brand).
+# Gdy opkg usunie stary pakiet wczesniej (Replaces+Conflicts), kopii nie bedzie - wtedy migrate_brand bierze
+# pliki z najnowszej kopii zapasowej 1.x, a w ostatecznosci odtworzy je najblizsza aktualizacja.
+OLD_EPG_SAVE=/etc/enigma2/poliptv/epgimport_przed_plmaker
+if ls /etc/epgimport/poliptv.* >/dev/null 2>&1; then
+	mkdir -p "$OLD_EPG_SAVE" && chmod 700 "$OLD_EPG_SAVE"
+	cp -p /etc/epgimport/poliptv.* "$OLD_EPG_SAVE"/ 2>/dev/null
+fi
+# Kopia ustawien PLMaker przed kazda instalacja/aktualizacja (takze recznym opkg): pliki json z
+# /etc/enigma2/plmaker i wiersze config.plugins.plmaker.* z /etc/enigma2/settings. Trzymamy 5 ostatnich.
+if [ -d /etc/enigma2/plmaker ]; then
+	KOPIA=/etc/enigma2/plmaker/backup/przed-instalacja-$(date +%Y%m%d-%H%M%S)
+	if mkdir -p "$KOPIA" 2>/dev/null; then
+		chmod 700 /etc/enigma2/plmaker/backup "$KOPIA" 2>/dev/null
+		cp -p /etc/enigma2/plmaker/*.json "$KOPIA"/ 2>/dev/null
+		grep '^config\.plugins\.plmaker\.' /etc/enigma2/settings > "$KOPIA/settings_plmaker.txt" 2>/dev/null
+		chmod 600 "$KOPIA"/* 2>/dev/null
+		ls -1d /etc/enigma2/plmaker/backup/przed-instalacja-* 2>/dev/null | sort -r | tail -n +6 | while read -r stary; do
+			rm -rf "$stary"
+		done
+	fi
+fi
+# Pliki w paczce maja stala date (budowanie deterministyczne) - stary __pycache__ moglby zostac uznany
+# za aktualny przy tym samym rozmiarze pliku. Czyscimy go przed rozpakowaniem nowej wersji.
+# OpenATV tworzy tez pliki .pyc obok .py (bez __pycache__) i woli je od zrodel - usuwamy wszystkie.
+rm -rf /usr/lib/enigma2/python/Plugins/Extensions/PLMaker/__pycache__ 2>/dev/null
+find /usr/lib/enigma2/python/Plugins/Extensions/PLMaker -name '*.pyc' -delete 2>/dev/null
+exit 0

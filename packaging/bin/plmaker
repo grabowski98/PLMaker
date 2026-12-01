@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+# PLMaker - polecenie konsoli na dekoderze (/usr/bin/plmaker). Licencja: GPL-2.0-or-later
+# Copyright (C) 2026 Grabowski98
+# Cala logika w Plugins/Extensions/PLMaker/cli.py:  plmaker link | update [media] | status | help
+import sys
+
+E2_PYTHON = "/usr/lib/enigma2/python"
+if E2_PYTHON not in sys.path:
+    sys.path.append(E2_PYTHON)          # na koncu: moduly Enigmy nie przeslaniaja biblioteki standardowej
+
+try:
+    from Plugins.Extensions.PLMaker import cli
+except Exception as exc:  # noqa: BLE001
+    sys.stderr.write("PLMaker nie jest zainstalowany albo jest uszkodzony (%s).\n" % exc.__class__.__name__)
+    sys.exit(1)
+
+sys.exit(cli.main(sys.argv[1:]))

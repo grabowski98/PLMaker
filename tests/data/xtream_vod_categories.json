@@ -1,0 +1,22 @@
+[
+ {
+  "category_id": "10",
+  "category_name": "PL| FILMY LEKTOR",
+  "parent_id": 0
+ },
+ {
+  "category_id": "11",
+  "category_name": "PL| KOMEDIE",
+  "parent_id": 0
+ },
+ {
+  "category_id": "12",
+  "category_name": "EN| MOVIES",
+  "parent_id": 0
+ },
+ {
+  "category_id": "13",
+  "category_name": "FOR ADULTS XXX",
+  "parent_id": 0
+ }
+]
