@@ -1134,6 +1134,16 @@ def norm_vod_info(data, stream_id=None) -> dict:
     return dict((k, v) for k, v in out.items() if v not in (None, "", 0))
 
 
+def _polish(info, kind: str):
+    """Polski opis z TMDB (gdy jest klucz API i tmdb_id); blad nigdy nie psuje opisu od dostawcy."""
+    try:
+        from . import tmdb
+        return tmdb.polish_plot(info, kind)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("TMDB: %s", e.__class__.__name__)
+        return info
+
+
 def _external_ids(data) -> dict:
     """tmdb_id / imdb_id z get_vod_info / get_series_info (napisy OpenSubtitles szukaja po nich najcelniej)."""
     try:
@@ -1361,7 +1371,7 @@ class PlayerClient(object):
                             self._cat_names("get_vod_categories"))
 
     def get_vod_info(self, stream_id, force: bool = False) -> dict:
-        return norm_vod_info(self._call("get_vod_info", force, vod_id=int(stream_id)), stream_id)
+        return _polish(norm_vod_info(self._call("get_vod_info", force, vod_id=int(stream_id)), stream_id), "movie")
 
     def get_series_categories(self, force: bool = False) -> List[dict]:
         return norm_categories(self._call("get_series_categories", force))
@@ -1372,8 +1382,10 @@ class PlayerClient(object):
                             self._cat_names("get_series_categories"))
 
     def get_series_info(self, series_id, series_name: str = "", force: bool = False) -> dict:
-        return norm_series_info(self._call("get_series_info", force, series_id=int(series_id)),
-                                series_id, series_name)
+        out = norm_series_info(self._call("get_series_info", force, series_id=int(series_id)),
+                               series_id, series_name)
+        _polish(out.get("info"), "tv")
+        return out
 
     # ------------------------------------------------------------ 2.0: "Aktualizuj filmy i seriale"
     def _store(self, action: str, data, **params) -> None:

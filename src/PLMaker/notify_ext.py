@@ -46,11 +46,12 @@ EXTRA_DEFS = (
     ("subs_api_key", "", "Klucz API OpenSubtitles"),
     ("subs_username", "", "Login OpenSubtitles"),
     ("subs_password", "", "Hasło OpenSubtitles"),
+    ("tmdb_api_key", "", "Klucz API TMDB (polskie opisy)"),
 )
 EXTRA_DEFAULTS = dict((k, d) for k, d, _l in EXTRA_DEFS)
 EXTRA_LABELS = dict((k, l) for k, _d, l in EXTRA_DEFS)
 SECRET_KEYS = ("webui_pin", "api_token", "telegram_token", "ha_webhook_url", "subs_api_key", "subs_username",
-               "subs_password")
+               "subs_password", "tmdb_api_key")
 
 _store_lock = threading.Lock()
 
@@ -72,7 +73,7 @@ def load_extras() -> dict:
                 out[k] = _coerce(k, v)
             elif k == "_last_expiry_day":
                 out[k] = str(v)
-    for key in ("telegram_token", "api_token", "ha_webhook_url", "subs_api_key", "subs_password"):
+    for key in ("telegram_token", "api_token", "ha_webhook_url", "subs_api_key", "subs_password", "tmdb_api_key"):
         tok = out.get(key)
         if tok and len(str(tok)) >= 4:
             log.register_secret(str(tok))

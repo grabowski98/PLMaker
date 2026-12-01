@@ -7,6 +7,14 @@ Sekcja danej wersji (od nagłówka `## [x.y.z]` do następnego) trafia automatyc
 na GitHubie, a wtyczka pokazuje ją na dekoderze w oknie „Aktualizacja wtyczki”. Dlatego wpisy są
 krótkie, po polsku i bez linków.
 
+## [2.1.3] - 2026-12-01
+
+### Dodane
+
+- Polskie opisy filmów i seriali w PLMaker Player z TMDB: wpisz darmowy klucz API z themoviedb.org
+  w Ustawienia → Zaawansowane → Funkcje eksperymentalne → „Polskie opisy filmów (klucz TMDB)”.
+  Bez klucza albo bez polskiego tłumaczenia zostaje opis od dostawcy.
+
 ## [2.1.2] - 2026-12-01
 
 ### Poprawione
@@ -187,6 +195,7 @@ Zmiany 1.1.2 weszły do wydania 2.0.0 (osobno nie były wydane).
 - Pierwsza wersja: polskie bukiety z jednej listy IPTV, VOD i seriale w bukietach, EPG przez
   EPGImport, picony, auto-aktualizacja, kopie zapasowe.
 
+[2.1.3]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.3
 [2.1.2]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.2
 [2.1.1]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.1
 [2.1.0]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.0

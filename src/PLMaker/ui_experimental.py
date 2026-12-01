@@ -23,7 +23,7 @@ _log = log.get_logger(__name__)
 EXTRA_UI_KEYS = tuple(k for k, kind, _t, _c in settings.PAGES.get("SX", ()) if kind == "ui")
 _BOOL_KEYS = ("webui_enabled", "webui_openwebif", "webui_port_enabled", "notify_enabled", "notify_update_failed", "notify_watchdog")
 _INT_KEYS = {"webui_port": (1024, 65535), "notify_expiry_days": (0, 60)}
-_PASSWORD_KEYS = ("api_token", "telegram_token", "ha_webhook_url", "subs_api_key", "subs_password")
+_PASSWORD_KEYS = ("api_token", "telegram_token", "ha_webhook_url", "subs_api_key", "subs_password", "tmdb_api_key")
 _TEXT_SECRET_KEYS = ("telegram_chat_id", "subs_username")
 
 PIN_DIGITS = "PIN musi mieć dokładnie 4 cyfry."

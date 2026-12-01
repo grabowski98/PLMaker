@@ -23,6 +23,7 @@ PLUGIN_DIR = os.path.join(ROOT, "src", "PLMaker")
 MASTER_TOGGLES = ("relay_enabled", "failover_enabled", "parental_enabled", "epg_catchup_enabled", "recorder_enabled",
                   "episodes_notify", "subs_enabled", "webui_enabled", "notify_enabled", "feed_enabled",
                   "speedtest_enabled")
+ALWAYS_VISIBLE = ("tmdb_api_key",)         # 2.1.3: klucz TMDB bez osobnego przelacznika
 SECRET_KEYS = ("webui_pin", "api_token", "telegram_token", "ha_webhook_url", "subs_api_key", "subs_username",
                "subs_password")
 NEW_MODULES = ("experimental.py", "ui_experimental.py", "relay.py", "webui.py", "notify_ext.py", "failover.py",
@@ -123,7 +124,7 @@ def test_suboptions_visible_only_when_feature_on():
 
     visible = [r[0] for r in settings.page_rows("SX", get_from({}))]
     assert [k for k in visible if not k.startswith("hdr_")] == [k for k in (r[0] for r in settings.PAGES["SX"])
-                                                                if k in MASTER_TOGGLES]
+                                                                if k in MASTER_TOGGLES + ALWAYS_VISIBLE]
     groups = {"relay_enabled": ("relay_buffer_mb", "relay_prefill_s", "relay_give_up_s", "relay_port"),
               "failover_enabled": ("open_backup_source", "failover_retries"),
               "parental_enabled": ("open_parental_pin", "parental_lock_adult", "open_parental_bouquets",
@@ -184,7 +185,7 @@ def _open_sx(gui):
 def test_sx_screen_all_off_shows_only_master_toggles(gui):
     page = _open_sx(gui)
     labels = [l for l in _labels(page) if not l.startswith("——")]
-    assert labels == [settings.LABELS[k] for k in (r[0] for r in settings.PAGES["SX"]) if k in MASTER_TOGGLES]
+    assert labels == [settings.LABELS[k] for k in (r[0] for r in settings.PAGES["SX"]) if k in MASTER_TOGGLES + ALWAYS_VISIBLE]
     texts = " ".join(t for t in (getattr(w, "text", "") for w in widgets(page).values()) if isinstance(t, str))
     assert settings.EXPERIMENTAL_BANNER in texts                     # wyraznie oznaczone jako eksperymentalne
     page._els["relay_enabled"].value = True

@@ -149,13 +149,13 @@ Pakiet w wersji 2.1 instaluje polecenie `plmaker` w konsoli dekodera:
 
    ```sh
    cd /tmp
-   wget https://github.com/grabowski98/PLMaker/releases/latest/download/enigma2-plugin-extensions-plmaker_2.1.2_all.ipk
+   wget https://github.com/grabowski98/PLMaker/releases/latest/download/enigma2-plugin-extensions-plmaker_2.1.3_all.ipk
    ```
 
 3. Zainstaluj i uruchom dekoder ponownie:
 
    ```sh
-   opkg install /tmp/enigma2-plugin-extensions-plmaker_2.1.2_all.ipk
+   opkg install /tmp/enigma2-plugin-extensions-plmaker_2.1.3_all.ipk
    reboot
    ```
 

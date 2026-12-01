@@ -45,7 +45,7 @@ PARENTAL_KEYS = ("parental_lock_adult", "parental_use_enigma")
 WEBUI_KEYS = ("webui_port", "webui_pin", "webui_port_enabled", "webui_openwebif")
 EXTRA_KEYS = ("webui_enabled", "webui_openwebif", "webui_port_enabled", "webui_port", "webui_pin", "api_token", "notify_enabled", "telegram_token",
               "telegram_chat_id", "ha_webhook_url", "notify_expiry_days", "notify_update_failed", "notify_watchdog",
-              "subs_api_key", "subs_username", "subs_password")
+              "subs_api_key", "subs_username", "subs_password", "tmdb_api_key")
 # wpisy w menu audycji (Plugins() -> WHERE_EVENTINFO) Enigma czyta tylko przy starcie
 RESTART_FEATURES = ("epg_catchup", "recorder")
 RESTART_TEXT = "Zadziała po restarcie dekodera"

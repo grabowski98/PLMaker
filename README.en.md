@@ -155,13 +155,13 @@ The 2.1 package installs the `plmaker` command in the receiver's console:
 
    ```sh
    cd /tmp
-   wget https://github.com/grabowski98/PLMaker/releases/latest/download/enigma2-plugin-extensions-plmaker_2.1.2_all.ipk
+   wget https://github.com/grabowski98/PLMaker/releases/latest/download/enigma2-plugin-extensions-plmaker_2.1.3_all.ipk
    ```
 
 3. Install it and restart the receiver:
 
    ```sh
-   opkg install /tmp/enigma2-plugin-extensions-plmaker_2.1.2_all.ipk
+   opkg install /tmp/enigma2-plugin-extensions-plmaker_2.1.3_all.ipk
    reboot
    ```
 
