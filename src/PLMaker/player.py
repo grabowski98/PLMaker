@@ -1247,6 +1247,8 @@ class PlayerClient(object):
         self._cache = cache
         self._mem = {}           # type: Dict[str, object]
         self._norm = {}          # type: Dict[str, tuple]
+        self._index = {}         # type: Dict[str, tuple]   # tag -> (lista znormalizowana, [(tytul_fold, pozycja)])
+        self._warm = threading.Lock()   # jedno pobieranie calego katalogu naraz (rozgrzewka i szukanie)
         self._refreshing = set()
         self._lock = threading.Lock()
         self.cancel = threading.Event()
@@ -1462,27 +1464,57 @@ class PlayerClient(object):
         cats = self._cat_names("get_series_categories", fetch=True)
         return self._normed("series:*", self._call("get_series", force), norm_series_list, "", cats)
 
+    def _title_index(self, tag: str, items: List[dict]) -> list:
+        """[(tytul bez znacznikow i polskich znakow, pozycja)] - liczone raz na wersje katalogu (fold/parse_title
+        dla dziesiatek tysiecy pozycji to sekundy na slabym procesorze dekodera)."""
+        with self._lock:
+            hit = self._index.get(tag)
+        if hit is not None and len(hit[1]) == len(items) and (not items or hit[1][0][1] is items[0]):
+            return hit[1]
+        idx = [(fold(it.get("title_clean") or parse_title(it.get("name"))[0]), it) for it in items]
+        with self._lock:
+            self._index[tag] = (None, idx)
+        return idx
+
+    def catalog_cached(self) -> bool:
+        """Caly katalog filmow i seriali jest juz w pamieci albo na dysku (szukanie bez pobierania)."""
+        return self.cached("get_vod_streams") is not None and self.cached("get_series") is not None
+
+    def warm_search(self) -> None:
+        """Watek tla po otwarciu Playera: wczytuje (albo pobiera) caly katalog i indeks tytulow, zanim
+        uzytkownik cos wpisze. Bledy tylko w logu - szukanie sprobuje jeszcze raz."""
+        try:
+            with self._warm:
+                self._title_index("vod", self.all_vod())
+                self._title_index("series", self.all_series())
+            logger.info("Player: katalog do wyszukiwania gotowy")
+        except Exception as e:  # noqa: BLE001
+            logger.info("Player: rozgrzewka wyszukiwania nieudana: %s", log.mask(str(e)))
+
     def search(self, query: str, lang_filter: str = "all", limit: int = SEARCH_LIMIT,
                hidden_category: Optional[Callable[[str], bool]] = None) -> List[dict]:
         """Szuka w calym katalogu filmow i seriali po oczyszczonym tytule (bez znacznikow PL i roku), bez
         wielkosci liter i polskich znakow, fragmenty slow. Polskie wersje najwyzej (search_rank).
         hidden_category(nazwa kategorii) -> True: pozycja pominieta (eksperymentalna blokada rodzicielska)."""
-        if not clean_query(query).strip():
+        q = clean_query(query).strip()
+        if not q:
             return []
-        out, seen = [], set()
-        vod, series = self.all_vod(), self.all_series()
+        words = q.split()
+        with self._warm:                       # trwa rozgrzewka - czekamy na nia zamiast pobierac drugi raz
+            index = self._title_index("vod", self.all_vod()) + self._title_index("series", self.all_series())
         names = {}
         if hidden_category is not None:
             names = {KIND_VOD: self._cat_names("get_vod_categories"),
                      KIND_SERIES: self._cat_names("get_series_categories")}
-        for item in vod + series:
+        out, seen = [], set()
+        for title, item in index:
+            if q not in title and not all(w in title for w in words):
+                continue
             key = item_key(item)
             if key in seen or not lang_filter_match(item, lang_filter):
                 continue
             cname = names.get(item.get("kind"), {}).get(item.get("category_id"), "") if names else ""
             if hidden_category is not None and hidden_category(cname):
-                continue
-            if match_quality(item, query) is None:
                 continue
             seen.add(key)
             out.append(item)

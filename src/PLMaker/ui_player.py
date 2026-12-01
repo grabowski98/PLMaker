@@ -154,7 +154,10 @@ NOT_AVAILABLE = ("PLMaker Player działa tylko z panelem Xtream (link z loginem 
                  "Lista M3U nie ma katalogu filmów i seriali – uzupełnij dostawcę w Ustawieniach.")
 NO_PLAYER = "Odtwarzacz jest dostępny tylko na dekoderze z Enigma2."
 LOADING = "Wczytywanie…"
-SEARCHING = "Szukam… Pierwsze wyszukiwanie pobiera cały katalog i może potrwać do minuty."
+SEARCHING = ("Szukam… Za pierwszym razem pobieram cały katalog filmów i seriali – przy dużej liście to kilka "
+             "minut. Potem szukanie jest natychmiastowe.")
+SEARCHING_LOCAL = "Szukam…"
+WARM_DELAY_MS = 3000            # rozgrzewka wyszukiwania po otwarciu Playera
 EMPTY = "Pusto."
 _PLAYER_BUSY = "Inny odtwarzacz filmów jest otwarty – zamknij go i spróbuj ponownie."
 
@@ -615,6 +618,8 @@ class PlayerScreen(SafeScreen, Screen):
         self._pvPoster = LazyPoster(ctx.client, self["pv_poster"], self["pv_poster_ph"],
                                     pdata.posters_enabled(ctx.options))
         self._pvTimer = compat.new_timer(uisafe.guard(self._pvFetch, "Player: podglad", owner=self))
+        self._dlBytes = 0                  # szukanie: ile MB katalogu juz pobrano (licznik na ekranie)
+        self._sTimer = compat.new_timer(uisafe.guard(self._searchTick, "Player: szukanie", owner=self))
         self._pvShow(False)
         for k in ("key_red", "key_green", "key_yellow", "key_blue"):
             self[k] = StaticText("")
@@ -642,8 +647,10 @@ class PlayerScreen(SafeScreen, Screen):
             pass
         try:
             self._pvTimer.stop()
+            self._sTimer.stop()
         except Exception:  # noqa: BLE001
             pass
+        self._searchBytes(False)
         self._pvPoster.cancel()
 
     def _layoutFinished(self):
@@ -695,14 +702,34 @@ class PlayerScreen(SafeScreen, Screen):
         if not self._closed:
             self._updateTexts()
 
+    def _searchBytes(self, on: bool):
+        http = getattr(getattr(self.ctx, "client", None), "http", None)
+        if http is None or not hasattr(http, "on_bytes"):
+            return
+        try:
+            http.on_bytes = (lambda n: setattr(self, "_dlBytes", n)) if on else None
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _searchTick(self):
+        if self._loading and not self._closed:
+            self._updateTexts()
+        else:
+            self._sTimer.stop()
+
     def _startLoad(self, force=False):
         self._loading = True
         self._error = ""
         self._updateTexts()
+        if self.mode == "search":
+            self._dlBytes = 0
+            self._searchBytes(True)
+            self._sTimer.start(1000, False)
 
         def done(result):
             if self._closed:
                 return
+            self._searchBytes(False)
             self._loading = False
             self._all = list(result or [])
             self._applyFilter()
@@ -711,6 +738,7 @@ class PlayerScreen(SafeScreen, Screen):
         def failed(exc):
             if self._closed:
                 return
+            self._searchBytes(False)
             self._loading = False
             self._error = NET_ERROR
             _log.warning("Player (%s): %s", self.mode, _err_text(exc))
@@ -870,6 +898,16 @@ class PlayerScreen(SafeScreen, Screen):
         _log.info("Player: podglad niedostepny: %s", _err_text(exc))
         self._pvDone(key, {})
 
+    def _searchingText(self) -> str:
+        client = self.ctx.client
+        try:
+            if client.catalog_cached():
+                return SEARCHING_LOCAL
+        except Exception:  # noqa: BLE001
+            pass
+        mb = getattr(self, "_dlBytes", 0)
+        return SEARCHING + ("\nPobrano %.1f MB" % (mb / 1048576.0) if mb else "")
+
     def _emptyText(self) -> str:
         if self.mode == "search":
             if self._all:
@@ -883,7 +921,7 @@ class PlayerScreen(SafeScreen, Screen):
         item = self.current()
         store = self.ctx.store
         if self._loading:
-            desc = SEARCHING if self.mode == "search" else LOADING
+            desc = (self._searchingText() if self.mode == "search" else LOADING)
         elif self._error:
             desc = self._error
         elif not self.entries:
@@ -2861,6 +2899,16 @@ def open_player(session, callback=None):
             callback()
 
     scr = uisafe.open_screen(session, closed, PlayerScreen, ctx, "start", ())
+    try:   # 2.1.5: katalog do wyszukiwania laduje sie w tle (3 s po pierwszym rysowaniu), zanim ktos cos wpisze
+        warm = getattr(client, "warm_search", None)
+        if warm is not None:
+            def _go():
+                if not client.cancel.is_set():
+                    compat.run_in_thread(warm)
+            ctx.warm_timer = compat.new_timer(uisafe.guard(_go, "Player: rozgrzewka"))
+            ctx.warm_timer.start(WARM_DELAY_MS, True)
+    except Exception as e:  # noqa: BLE001
+        _log.debug("Rozgrzewka wyszukiwania: %s", _err_text(e))
     if ctx.account is None and scr is not None:
         _check_account(ctx, scr)
     return scr

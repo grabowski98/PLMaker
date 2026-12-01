@@ -646,3 +646,14 @@ def test_new_episodes_row_hidden_when_disabled(ui, monkeypatch):
     start = ui.mod.open_player(ui.session)
     assert not any(r.get("key") == "new_episodes" for r in start.entries)
     ew.reset_watch()
+
+
+def test_warm_search_prepares_catalogue_and_index(client):
+    """2.1.5: rozgrzewka po otwarciu Playera - szukanie potem bez sieci i bez ponownego liczenia tytulow."""
+    assert client.catalog_cached() is False
+    client.warm_search()
+    assert client.catalog_cached() is True
+    n = client.http.count()
+    idx_before = client._index["vod"][1]
+    assert client.search("testowy film")
+    assert client.http.count() == n and client._index["vod"][1] is idx_before

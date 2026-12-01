@@ -7,6 +7,14 @@ Sekcja danej wersji (od nagłówka `## [x.y.z]` do następnego) trafia automatyc
 na GitHubie, a wtyczka pokazuje ją na dekoderze w oknie „Aktualizacja wtyczki”. Dlatego wpisy są
 krótkie, po polsku i bez linków.
 
+## [2.1.5] - 2026-12-01
+
+### Poprawione
+
+- Szybsze wyszukiwanie w PLMaker Player: katalog filmów i seriali ładuje się w tle zaraz po wejściu
+  do Playera, a tytuły są przygotowane raz – kolejne wyszukiwania są natychmiastowe.
+- Przy pierwszym wyszukiwaniu widać, ile MB katalogu już pobrano.
+
 ## [2.1.4] - 2026-12-01
 
 ### Poprawione
@@ -202,6 +210,7 @@ Zmiany 1.1.2 weszły do wydania 2.0.0 (osobno nie były wydane).
 - Pierwsza wersja: polskie bukiety z jednej listy IPTV, VOD i seriale w bukietach, EPG przez
   EPGImport, picony, auto-aktualizacja, kopie zapasowe.
 
+[2.1.5]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.5
 [2.1.4]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.4
 [2.1.3]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.3
 [2.1.2]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.2
