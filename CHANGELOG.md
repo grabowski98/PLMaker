@@ -7,6 +7,17 @@ Sekcja danej wersji (od nagłówka `## [x.y.z]` do następnego) trafia automatyc
 na GitHubie, a wtyczka pokazuje ją na dekoderze w oknie „Aktualizacja wtyczki”. Dlatego wpisy są
 krótkie, po polsku i bez linków.
 
+## [2.1.1] - 2026-12-01
+
+### Zmienione
+
+- „Dopisuj jakość do nazwy” domyślnie wyłączone: kanały mają czyste nazwy, np. „TVN24” zamiast „TVN24 HD”.
+
+### Poprawione
+
+- Po zmianie dostawcy (inny serwer w linku) lista bukietów nie pokazuje już kategorii starego dostawcy
+  jako „brak u dostawcy” – wybór kategorii zaczyna się od nowa.
+
 ## [2.1.0] - 2026-12-01
 
 Funkcje w fazie testów. Każda jest domyślnie wyłączona i bez niej PLMaker działa jak dotąd.
@@ -169,4 +180,5 @@ Zmiany 1.1.2 weszły do wydania 2.0.0 (osobno nie były wydane).
 - Pierwsza wersja: polskie bukiety z jednej listy IPTV, VOD i seriale w bukietach, EPG przez
   EPGImport, picony, auto-aktualizacja, kopie zapasowe.
 
+[2.1.1]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.1
 [2.1.0]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.0

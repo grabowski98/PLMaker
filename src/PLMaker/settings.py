@@ -160,7 +160,7 @@ _DEFS = [
     ("foreign_enabled", "yesno", False, None),
     ("foreign_split", "select", "one", None),
     ("live_events", "yesno", False, None),
-    ("show_quality_suffix", "yesno", True, None),
+    ("show_quality_suffix", "yesno", False, None),
     ("adult_mode", "select", "skip", None),
     # Uklad bukietow (1.1)
     ("bouquet_layout", "select", "provider", None),
@@ -1638,9 +1638,30 @@ def load_source() -> SourceConfig:
     return src
 
 
+def _reset_provider_selection_if_host_changed(src: SourceConfig) -> None:
+    """Inny serwer (albo usuniety link) = inny dostawca: kategorie starego nie moga zostac na liscie jako
+    "brak u dostawcy". Czyscimy wybor kategorii live/VOD/seriali - nastepne pobranie zaznaczy je od nowa."""
+    try:
+        old = load_source()
+        old_host = host_from_link(old.link)
+        if not old_host or old_host == host_from_link(src.link):
+            return
+        from . import selection as selmod
+        from .model import SelGroup
+        if not selmod.exists():
+            return
+        sel = selmod.load()
+        sel.live, sel.vod, sel.series = SelGroup(), SelGroup(), SelGroup()
+        selmod.save(sel)
+        _log.info("Zmiana serwera dostawcy - wybor kategorii wyczyszczony")
+    except Exception as exc:  # noqa: BLE001 - zapis linku nie moze sie przez to nie udac
+        _log.warning("Czyszczenie wyboru po zmianie dostawcy: %s", exc.__class__.__name__)
+
+
 def save_source(src: SourceConfig) -> None:
     _ensure_data_dir()
     _register(src)
+    _reset_provider_selection_if_host_changed(src)
     payload = {"version": _SOURCES_VERSION, "source": dataclasses.asdict(src)}
     text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     p = compat.path(SOURCES_PATH)

@@ -2112,7 +2112,7 @@ def _live_provider(chans: List[Channel], table: _CatTable, options, selection, o
     adult_skip = _opt(options, "adult_mode", "skip") != "separate"
     pref = quality_pref(options)
     keep_all = pref == "keep_all"
-    suffix = keep_all or bool(_opt(options, "show_quality_suffix", True))
+    suffix = keep_all or bool(_opt(options, "show_quality_suffix", False))
     scope = _opt(options, "dup_scope", "each")
     sort_mode = effective_sort(options)
     stype = int(_opt(options, "service_type_live", 5002))
@@ -2445,7 +2445,7 @@ def _live_thematic(chans: List[Channel], table: _CatTable, options, selection, o
     extra = {c.upper() for c in _as_list(_opt(options, "extra_countries", ""))}
     pref = quality_pref(options)
     keep_all = pref == "keep_all"
-    suffix = keep_all or bool(_opt(options, "show_quality_suffix", True))
+    suffix = keep_all or bool(_opt(options, "show_quality_suffix", False))
     stype = int(_opt(options, "service_type_live", 5002))
     topics = _thematic_topics(selection)
     on = {k for k, _n, o in topics if o}
@@ -2851,7 +2851,7 @@ def name_example(raw: str, options, aliases: Optional[AliasDB] = None) -> str:
     pref = _opt(options, "quality_pref", "hd_first")
     if pref == "keep_all":
         name = _with_suffix(name, quality, True, not autoclean)
-    elif bool(_opt(options, "show_quality_suffix", True)):
+    elif bool(_opt(options, "show_quality_suffix", False)):
         name = _with_suffix(name, quality, False, not autoclean)
     if too_short:
         name = "%s – za dużo ucięte!" % name

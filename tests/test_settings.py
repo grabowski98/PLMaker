@@ -402,3 +402,21 @@ def test_secrets_not_in_config(fake_config):
     settings.init_config()
     for key in settings.CONFIG_KEYS:
         assert key not in ("link", "username", "password")
+
+
+def test_new_provider_host_clears_category_selection(root):
+    """Zmiana serwera w linku: kategorie starego dostawcy nie zostaja jako "brak u dostawcy"."""
+    from PLMaker import selection
+    from PLMaker.model import SelItem, SourceConfig
+    settings.save_source(SourceConfig(link="http://stary.example:8080/get.php?username=a&password=b"))
+    sel = selection.load()
+    sel.live.items = [SelItem(id="1", provider_name="PL| SPORT", on=True)]
+    sel.live.known = ["1"]
+    selection.save(sel)
+    # ten sam serwer (np. nowe haslo) - wybor zostaje
+    settings.save_source(SourceConfig(link="http://stary.example:8080/get.php?username=a&password=c"))
+    assert [it.id for it in selection.load().live.items] == ["1"]
+    # inny serwer - wybor kategorii od nowa (pierwsze pobranie zaznaczy polskie)
+    settings.save_source(SourceConfig(link="http://nowy.example:80/get.php?username=x&password=y"))
+    s2 = selection.load()
+    assert s2.live.items == [] and s2.live.known == [] and selection.is_first_fetch(s2, "live")

@@ -281,8 +281,8 @@ def test_process_live_defaults(opts, aliases):
     assert info.service_type == 5002
     tvn = [c for c in info.entries if c.norm_key == "tvn24"]
     assert len(tvn) == 1 and tvn[0].stream_id == 101 and tvn[0].quality == "HD"
-    # 1.1: "Dopisuj jakosc do nazwy" domyslnie Tak (UX_SPEC D5)
-    assert tvn[0].country == "PL" and tvn[0].clean_name == "TVN24 HD" and tvn[0].alias_key == "tvn24"
+    # 2.1.1: "Dopisuj jakosc do nazwy" domyslnie Nie
+    assert tvn[0].country == "PL" and tvn[0].clean_name == "TVN24" and tvn[0].alias_key == "tvn24"
 
     films = plan_by_key(res.plans, "filmy_seriale")
     ale = [c for c in films.entries if c.alias_key == "alekinoplus"]

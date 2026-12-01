@@ -471,7 +471,7 @@ class Options:  # plaskie odbicie config.plugins.plmaker.* (SPEC sekcja 3)
     foreign_enabled: bool = False          # §15.5 "Kanaly zagraniczne"
     foreign_split: str = "one"             # one = jeden bukiet "Zagraniczne" | country = bukiet na kraj
     live_events: bool = False              # §14.10 "Wydarzenia na zywo (PPV)"
-    show_quality_suffix: bool = True       # 1.1: nowa instalacja Tak (migracja zachowuje wartosc z 1.0)
+    show_quality_suffix: bool = False      # 2.1.1: domyslnie Nie (wlasciciel)
     adult_mode: str = "skip"               # skip = "ukryte", separate = "do wyboru na listach"
     # --- Uklad bukietow (1.1) ---
     bouquet_layout: str = "provider"       # provider | thematic (migracja z 1.0: thematic)

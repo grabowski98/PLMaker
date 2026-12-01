@@ -84,7 +84,7 @@ def test_fresh_install_gets_new_defaults(e2):
     assert int(_val("config_version")) == 2
     assert _val("bouquet_layout") == "provider"
     assert _val("bouquet_prefix") == "IPTV" and _val("bouquet_prefix_on") is True     # 1.1.2
-    assert _val("show_quality_suffix") is True
+    assert _val("show_quality_suffix") is False          # 2.1.1: domyslnie Nie
     assert _val("sort_live") == "auto"
     assert _val("dup_scope") == "each"
     assert _val("new_categories") == "notify"
@@ -109,7 +109,7 @@ def test_options_have_no_legacy_fields():
     assert (o.bouquet_layout, o.dup_scope, o.new_categories, o.epg_schedule) == (
         "provider", "each", "notify", "daily")
     assert o.epg_time == [5, 0] and o.config_version == 2
-    assert o.bouquet_prefix == "IPTV" and o.bouquet_prefix_on is True and o.show_quality_suffix is True and o.sort_live == "auto"
+    assert o.bouquet_prefix == "IPTV" and o.bouquet_prefix_on is True and o.show_quality_suffix is False and o.sort_live == "auto"
 
 
 # ------------------------------------------------------------------ T1: kazdy klucz z tabeli 7

@@ -259,7 +259,7 @@ def test_t22_channel_picker_search_selected_view_move(env):
     assert isinstance(scr, env.ui_lists.PLMakerChannelPicker)
     k_tvn24, k_tvp1 = cleaner.channel_key("TVN 24"), cleaner.channel_key("TVP 1")
     press(scr, "yellow")                                      # zolty = Szukaj (wyjatek od D11)
-    session.answer("tvn24 hd")
+    session.answer("tvn24")
     press(scr, "ok")
     press(scr, "text")                                        # TEXT tez szuka
     session.answer("tvp 1")

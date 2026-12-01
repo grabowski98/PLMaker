@@ -340,7 +340,7 @@ def test_worker_stream_test_off_by_default():
 # ------------------------------------------------------------------ 4. kompletne "Ogolne"
 
 def test_thematic_general_is_complete(raw_channels):
-    o = _opts(bouquet_layout="thematic", bouquet_prefix_on=False)
+    o = _opts(bouquet_layout="thematic", bouquet_prefix_on=False, show_quality_suffix=True)
     plans, _s, _i = cleaner.process_live(copy.deepcopy(raw_channels), tsv_categories(), o, _tsv_selection(), {})
     by = dict((p.key, p) for p in plans)
     general = [c.clean_name for c in _chs(by["ogolne"])]
