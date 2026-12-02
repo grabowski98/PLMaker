@@ -546,10 +546,10 @@ class ChecklistModel(object):
             self.dirty = True
         return changed
 
-    def invert(self) -> int:
+    def invert(self, skip: Optional[Callable[[Row], bool]] = None) -> int:
         n = 0
         for r in self.visible():
-            if not r.locked:
+            if not r.locked and not (skip is not None and skip(r)):
                 r.on = not r.on
                 n += 1
         if n:
@@ -628,7 +628,9 @@ class PickerModel(object):
             if c.key and c.key not in seen:
                 seen.add(c.key)
                 uniq.append(c)
-        self.channels = sorted(uniq, key=lambda c: (fold(c.name), c.key))
+        # fold() liczone raz: przy 14 tys. kanalow kazde wyszukiwanie/strzalka liczylo je od nowa w watku GUI
+        self._folds = dict((c.key, self._fold_fields(c)) for c in uniq)
+        self.channels = sorted(uniq, key=lambda c: (self._folds[c.key][0], c.key))
         self.by_key = dict((c.key, c) for c in self.channels)
         self.keys = []  # type: List[str]
         for k in keys or []:
@@ -639,6 +641,16 @@ class PickerModel(object):
         self.only_selected = False
         self.moved = False
         self.dirty = False
+        self._vis = None  # type: Optional[List[PickerChannel]]
+
+    @staticmethod
+    def _fold_fields(c: PickerChannel) -> Tuple[str, str, str, str]:
+        name = fold(c.name)
+        return name, name.replace(" ", ""), fold(c.key).replace(" ", ""), fold(c.category)
+
+    def _fields(self, c: PickerChannel) -> Tuple[str, str, str, str]:
+        f = self._folds.get(c.key)          # brak = kanal „brak u dostawcy” (kilka sztuk)
+        return f if f is not None else self._fold_fields(c)
 
     def channel(self, key: str) -> PickerChannel:
         c = self.by_key.get(key)
@@ -646,30 +658,34 @@ class PickerModel(object):
 
     def visible(self) -> List[PickerChannel]:
         """Widok zaznaczonych: kolejnosc bukietu. Widok wszystkich przy wyszukiwaniu: najpierw dokladne
-        trafienia (klucz albo nazwa bez spacji), potem poczatek nazwy, potem reszta - alfabetycznie."""
+        trafienia (klucz albo nazwa bez spacji), potem poczatek nazwy, potem reszta - alfabetycznie.
+        Wynik w pamieci do zmiany zapytania, widoku albo zaznaczonych (nie modyfikowac zwroconej listy)."""
+        if self._vis is None:
+            self._vis = self._compute_visible()
+        return self._vis
+
+    def _compute_visible(self) -> List[PickerChannel]:
         items = [self.channel(k) for k in self.keys] if self.only_selected else list(self.channels)
         q = fold(self.query)
         if not q:
             return items
         qn = q.replace(" ", "")
-
-        def flat(text):
-            return fold(text).replace(" ", "")
-
-        items = [c for c in items
-                 if q in fold(c.name) or qn in flat(c.name) or qn in flat(c.key) or q in fold(c.category)]
+        fields = self._fields
+        items = [c for c in items for f in (fields(c),)
+                 if q in f[0] or qn in f[1] or qn in f[2] or q in f[3]]
         if self.only_selected:
             return items
 
         def rank(c):
-            name, key = flat(c.name), flat(c.key)
+            f = fields(c)
+            name, key = f[1], f[2]
             if key == qn or name == qn:
                 return 0
             if key.startswith(qn) or name.startswith(qn):
                 return 1
             return 2
 
-        return sorted(items, key=lambda c: (rank(c), fold(c.name), c.key))
+        return sorted(items, key=lambda c: (rank(c), fields(c)[0], c.key))
 
     def item(self, vi: int) -> Optional[PickerChannel]:
         items = self.visible()
@@ -680,9 +696,11 @@ class PickerModel(object):
 
     def set_query(self, text: str) -> None:
         self.query = (text or "").strip()
+        self._vis = None
 
     def set_only_selected(self, value: bool) -> None:
         self.only_selected = bool(value)
+        self._vis = None
 
     def toggle(self, vi: int) -> bool:
         c = self.item(vi)
@@ -692,16 +710,19 @@ class PickerModel(object):
             self.keys.remove(c.key)
         else:
             self.keys.append(c.key)
+        if self.only_selected:
+            self._vis = None            # widok wszystkich nie zalezy od zaznaczenia
         self.dirty = True
         return True
 
     def invert_visible(self) -> int:
-        items = self.visible()
+        items = list(self.visible())
         for c in items:
             if c.key in self.keys:
                 self.keys.remove(c.key)
             else:
                 self.keys.append(c.key)
+        self._vis = None
         if items:
             self.dirty = True
         return len(items)
@@ -709,6 +730,7 @@ class PickerModel(object):
     def clear_all(self) -> None:
         if self.keys:
             self.keys = []
+            self._vis = None
             self.dirty = True
 
     def can_move(self) -> bool:
@@ -722,6 +744,7 @@ class PickerModel(object):
             return vi
         k = self.keys.pop(vi)
         self.keys.insert(new, k)
+        self._vis = None
         self.moved = True
         self.dirty = True
         return new
@@ -994,6 +1017,9 @@ class _ListScreen(SafeScreen, Screen):
 
     def _render(self, keep_index: Optional[int] = None):
         idx = self._current() if keep_index is None else keep_index
+        n = self._count()
+        # indeks przed budowa wierszy: _entries oznacza przesuwany wiersz („↕”) wg self._index
+        self._index = max(0, min(n - 1, idx)) if n > 0 else 0
         entries = self._entries()
         try:
             self["list"].setList(entries)
@@ -1378,15 +1404,33 @@ class PLMakerChecklist(_ListScreen):
         confirm = [r for r in self.model.visible() if not r.on and not r.locked and r.confirm_on]
         self.model.set_all(True, skip=lambda r: bool(r.confirm_on))
         self._render()
-        if confirm:
-            def answer(yes):
-                if yes:
-                    for r in confirm:
-                        vi = self.model.index_of(r.id)
-                        if vi >= 0:
-                            self.model.set_on(vi, True)
-                    self._render()
-            self._ask(confirm[0].confirm_on, answer, default=False)
+        self._confirmEach(confirm)
+
+    def _confirmEach(self, rows):
+        """Wiersze z confirm_on wlaczamy dopiero po „Tak” - osobne pytanie dla kazdej tresci, po kolei
+        (np. licencja epg.ovh, potem login i haslo w adresie programu od dostawcy)."""
+        groups = []  # type: List[Tuple[str, List[Row]]]
+        for r in rows:
+            for text, members in groups:
+                if text == r.confirm_on:
+                    members.append(r)
+                    break
+            else:
+                groups.append((r.confirm_on, [r]))
+        if not groups:
+            return
+        text, members = groups[0]
+        rest = [r for _text, more in groups[1:] for r in more]
+
+        def answer(yes):
+            if yes:
+                for r in members:
+                    vi = self.model.index_of(r.id)
+                    if vi >= 0:
+                        self.model.set_on(vi, True)
+                self._render()
+            self._confirmEach(rest)
+        self._ask(text, answer, default=False)
 
     def _act_blue(self):
         if self._moving or self._busy():
@@ -1458,9 +1502,9 @@ class PLMakerChecklist(_ListScreen):
         if self._moving or self._busy():
             return
         row = self.currentRow()
-        if self.mode in ("regional", "epg_sources") and not self._menu_actions:
-            self.model.invert()
-            self._render()
+        # S8a ma w MENU „Przesuń” (pomoc i INFO to obiecuja), skrot „MENU = odwroc” tylko dla regionalnych
+        if self.mode == "regional" and not self._menu_actions:
+            self.keyInvert()
             return
         items = self._menuItems(row)
         if not items:
@@ -1500,8 +1544,11 @@ class PLMakerChecklist(_ListScreen):
 
     # --- operacje (publiczne, uzywane tez przez testy)
     def keyInvert(self):
-        self.model.invert()
+        # wylaczyc wiersz z pytaniem mozna od razu, wlaczyc - dopiero po „Tak” (login i haslo, licencja)
+        confirm = [r for r in self.model.visible() if not r.on and not r.locked and r.confirm_on]
+        self.model.invert(skip=lambda r: bool(r.confirm_on) and not r.on)
         self._render()
+        self._confirmEach(confirm)
 
     def keyRename(self):
         row = self.currentRow()
@@ -1634,17 +1681,52 @@ class PLMakerChannelPicker(_ListScreen):
             moving_key = c.key if c is not None else None
         visible = self.model.visible()
         tag_w = tag_column_width([("brak u dostawcy" if c.missing else (c.category or "")) for c in visible], 700)
+        self._tag_w = tag_w
         self._clipped = set()
         for i, c in enumerate(visible):
-            name = ("%d. %s" % (i + 1, c.name)) if self.model.only_selected and not self.model.query else c.name
-            tags = ["brak u dostawcy"] if c.missing else ([c.category] if c.category else [])
-            cut = []
-            out.append(build_row_entry((c.key,), self.model.is_on(c.key), name, tags, None, width, h, self._s,
-                                       gray=c.missing, moving=(c.key == moving_key), tag_width=tag_w,
-                                       clipped=cut))
-            if cut:
-                self._clipped.add(c.key)
+            out.append(self._rowEntry(i, c, width, h, tag_w, c.key == moving_key))
+        self._rows = out
         return out
+
+    def _rowEntry(self, i, c, width, h, tag_w, moving=False):
+        name = ("%d. %s" % (i + 1, c.name)) if self.model.only_selected and not self.model.query else c.name
+        tags = ["brak u dostawcy"] if c.missing else ([c.category] if c.category else [])
+        cut = []
+        entry = build_row_entry((c.key,), self.model.is_on(c.key), name, tags, None, width, h, self._s,
+                                gray=c.missing, moving=moving, tag_width=tag_w, clipped=cut)
+        if cut:
+            self._clipped.add(c.key)
+        else:
+            self._clipped.discard(c.key)
+        return entry
+
+    def _updateRow(self, vi) -> bool:
+        """OK w widoku wszystkich: przebudowa jednego wiersza zamiast 14 tys. (S12a, slaby ARM)."""
+        rows = getattr(self, "_rows", None)
+        c = self.model.item(vi)
+        if self._moving or self.model.only_selected or c is None or rows is None or not 0 <= vi < len(rows):
+            return False
+        entry = self._rowEntry(vi, c, skin_fhd.list_width(self._skin_name),
+                               skin_fhd.item_height(self._skin_name), self._tag_w)
+        rows[vi] = entry
+        lst = self["list"]
+        try:
+            fn = getattr(lst, "updateEntry", None)         # OpenATV 7.5+
+            if fn is not None:
+                fn(vi, entry)
+            else:                                          # 7.3: ta sama lista jest w C++, odswiez jeden wiersz
+                lst.list[vi] = entry
+                lst.l.invalidateEntry(vi)
+        except Exception as exc:
+            _log.debug("Odswiezenie wiersza: %s", exc)
+            try:
+                lst.setList(rows)
+                lst.moveToIndex(vi)
+            except Exception:
+                pass
+        self._index = vi
+        self._updateTexts()
+        return True
 
     def _updateTexts(self):
         if getattr(self, "model", None) is None:
@@ -1677,7 +1759,7 @@ class PLMakerChannelPicker(_ListScreen):
             self._render()
             return
         vi = self._current()
-        if self.model.toggle(vi):
+        if self.model.toggle(vi) and not self._updateRow(vi):
             self._render(vi)
 
     def _act_up(self):
@@ -2096,6 +2178,19 @@ def row_from_item(item, label: Optional[str] = None) -> Row:
                data=item)
 
 
+def save_selection_part(selmod, sel, names, players0=None) -> None:
+    """Zapis selection.json: swiezy odczyt - aktualizacja w tle albo inne ekrany mogly zmienic plik - i podmiana
+    tylko czesci edytowanej na tym ekranie (names: atrybuty Selection). players0: odtwarzacze przy otwarciu
+    ekranu - zapisywane tylko, gdy zmieniono je tutaj."""
+    fresh = selmod.load()
+    for name in names:
+        setattr(fresh, name, getattr(sel, name))
+    players = dict(getattr(sel, "players", None) or {})
+    if players0 is not None and players != players0:
+        fresh.players = players
+    selmod.save(fresh)
+
+
 def apply_to_group(group, result: ChecklistResult) -> None:
     """Zapisuje wynik listy do SelGroup: zaznaczenie, nazwy, kolejnosc, custom_order, znika znacznik NOWA.
 
@@ -2355,6 +2450,7 @@ def open_categories(session, kind="live", callback=None, sel=None, persist=True,
     if sel is None:
         sel = selmod.load()
     group = getattr(sel, kind)
+    players0 = dict(getattr(sel, "players", None) or {})
     index = load_index() if kind == "live" else None
     overrides = load_overrides()
     state = {"index": index}
@@ -2370,13 +2466,15 @@ def open_categories(session, kind="live", callback=None, sel=None, persist=True,
     def on_loaded(categories):
         # reconcile sam robi wstepne zaznaczenie przy pierwszym pobraniu (5.4, S9) i flagi migracji
         keys = _keys_by_cat(state["index"]) if kind == "live" else None
-        selmod.reconcile(sel, kind, list(categories or []), keys, options, int(time.time()))
+        selmod.reconcile(sel, kind, list(categories or []), keys, options, int(time.time()),
+                         provider=settings.provider_fingerprint(settings.load_source().link))
         return build()
 
     def on_save(result):
         apply_to_group(group, result)
+        selmod.drop_unchecked_missing(group)
         if persist:
-            selmod.save(sel)
+            save_selection_part(selmod, sel, (kind,), players0)
         return None
 
     def side(row):
@@ -2447,12 +2545,13 @@ def open_thematic(session, callback=None, sel=None, persist=True, ask_update=Non
     if sel is None:
         sel = selmod.load()
     group = sel.thematic
+    players0 = dict(getattr(sel, "players", None) or {})
     rows = thematic_rows(group, options)
 
     def on_save(result):
         apply_to_group(group, result)
         if persist:
-            selmod.save(sel)
+            save_selection_part(selmod, sel, ("thematic",), players0)
         return None
 
     def providers(screen, row):
@@ -2576,7 +2675,7 @@ def open_cities(session, callback=None, sel=None, persist=True, help=None):
     def on_save(result):
         sel.regional = cities_from_result(result)
         if persist:
-            selmod.save(sel)
+            save_selection_part(selmod, sel, ("regional",))
         return None
 
     uisafe.open_screen(session, callback or (lambda *a: None), PLMakerChecklist, "regional",
@@ -2628,6 +2727,9 @@ def epg_source_rows(options=None, coverage: Optional[dict] = None, xtream: bool 
         elif isinstance(by_source, dict) and isinstance(by_source.get(sid), int):
             n = by_source[sid]
             right = ("ostatnio pasuje: %s" if pos == 0 else "dodatkowo: %s") % channels_word(n)
+            if pos > 0 and n == 0:
+                # zapas szuka tylko kanalow bez programu ze zrodel wyzej - 0 to nie awaria
+                right = "dodatkowo: 0 (nic ponad źródła wyżej)"
         else:
             right = "jeszcze nie sprawdzano"
         confirm = _PROVIDER_EPG_CONFIRM if sid == "provider" else (_OVH_CONFIRM if sid == "epgovh" else "")
@@ -2941,6 +3043,8 @@ def epg_status_text(key: str, name: str, epg_override, coverage: Optional[dict])
     missing = coverage.get("missing") or []
     if name in missing:
         return "brak – nie znaleziono programu (MENU → Przypisz program TV…)"
+    if name in (coverage.get("expected_names") or []):
+        return "brak – kanał bez programu z założenia (24/7, VOD, wydarzenia)"
     return "automatycznie"
 
 
@@ -2981,8 +3085,11 @@ def channel_info_text(row: Row, index: Optional[dict], options=None, coverage: O
         lines.append("ID usługi: stream %s" % chosen.get("sid"))
     if d.get("ref_from"):
         lines.append("EPG i logo z kanału: %s" % (d.get("ref_from_name") or d.get("ref_from")))
-    lines.append("Program TV (EPG): %s" % epg_status_text(d.get("key") or row.id, row.base_name(), d.get("epg"),
-                                                         coverage))
+    if d.get("ref_from"):   # §17.8: program dawcy - map_channels i coverage pomijaja taki kanal
+        lines.append("Program TV (EPG): z kanału dawcy")
+    else:
+        lines.append("Program TV (EPG): %s" % epg_status_text(d.get("key") or row.id, row.base_name(),
+                                                             d.get("epg"), coverage))
     mode = _opt(options, "picons_mode", "srp") or "srp"
     names = []
     if picon and mode in ("srp", "both"):
@@ -3161,7 +3268,9 @@ def open_favourites_picker(session, callback=None, sel=None, persist=True):
             fav.keys = list(keys)
             if persist:
                 try:
-                    selmod.save(sel)
+                    fresh = selmod.load()          # swiezy odczyt: tylko klucze ulubionych z tego ekranu
+                    fresh.favourites.keys = list(keys)
+                    selmod.save(fresh)
                 except Exception as exc:
                     _log.error("Zapis selection.json: %s", _err_text(exc))
                     uisafe.open_screen(session, None, MessageBox, "Nie udało się zapisać:\n%s" % _err_text(exc), MessageBox.TYPE_ERROR)
@@ -3355,7 +3464,7 @@ def open_foreign(session, callback=None, sel=None, persist=True):
     def on_save(result):
         apply_foreign_result(fr, result)
         if persist:
-            selmod.save(sel)
+            save_selection_part(selmod, sel, ("foreign",))
             # wygoda: wybor kanalow = chce bukiet - "Kanaly zagraniczne" wlacza sie sam
             sect = settings.section()
             el = getattr(sect, "foreign_enabled", None) if sect is not None else None

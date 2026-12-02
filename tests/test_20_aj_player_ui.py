@@ -200,3 +200,27 @@ def test_poster_lru(tmp_path):
         os.utime(p, (1000 + i, 1000 + i))
     assert pdata.prune_posters(d, 250) == 3
     assert sorted(os.listdir(d)) == ["3.jpg", "4.jpg"]
+
+
+def test_preview_fetch_one_at_a_time(ui, monkeypatch):
+    """Audyt lens-gui-blocking: szybkie przewijanie listy filmow nie ustawia w kolejce panelu (1 zapytanie/s)
+    zapytania o opis kazdej mijanej pozycji - najwyzej jedno naraz, potem tylko biezaca pozycja."""
+    _start, films = _open_film(ui)
+    films.entries = [{"kind": "vod", "id": 7000 + i, "name": "Film %d" % i, "ext": "mkv"} for i in range(6)]
+    jobs = []
+    monkeypatch.setattr(compat, "run_in_thread",
+                        lambda fn, *a, on_done=None, on_error=None, **k: jobs.append((fn, a, on_done)))
+    for i in range(6):
+        films._goto(i)
+        films._pvFocus()
+        films._pvFetch()                                     # timer 400 ms po zatrzymaniu
+    assert [(fn, a[1]["id"]) for fn, a, _d in jobs] == [(pdata.fetch_preview, 7000)]
+    jobs[0][2]({})                                           # opis pierwszej przyszedl
+    assert len(jobs) == 1 and films._pvTimer.isActive()      # pozycje 1-4 pominiete, start po opoznieniu
+    films._pvTimer.fire()
+    assert [a[1]["id"] for _fn, a, _d in jobs] == [7000, 7005]
+    films._pvFetch()                                         # ten sam tytul w toku - bez duplikatu
+    assert len(jobs) == 2
+    films._markClosed()
+    jobs[1][2]({})
+    assert len(jobs) == 2 and not films._pvTimer.isActive()

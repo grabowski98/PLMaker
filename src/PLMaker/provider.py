@@ -40,6 +40,11 @@ CHUNK = 64 * 1024
 MAX_LINE = 1024 * 1024            # pojedyncza linia M3U dluzsza niz 1 MB jest odrzucana
 MAX_LIST_BYTES = 300 * 1024 * 1024  # lista M3U/XMLTV po dekompresji
 LIST_DEADLINE_S = 20 * 60         # calkowity czas pobierania jednej listy
+JSON_PIECE = 256 * 1024           # JSON: bajty dekodowane i parsowane naraz (krotkie wywolania C na ARM)
+JSON_YIELD_ITEMS = 2000           # JSON: co tyle pozycji raport postepu "wczytano N pozycji"
+JSON_DUMP_ITEMS = 500             # JSON: zapis duzej listy do cache paczkami po tyle pozycji
+_JSON_WS = re.compile(r"[ \t\n\r]*")
+_JSON_DECODER = json.JSONDecoder()
 AUTH_STATUSES = (401, 403, 884)
 RETRY_STATUSES = (408, 425, 429, 500, 502, 503, 504, 509, 520, 521, 522, 523, 524)
 
@@ -252,6 +257,10 @@ def detect_source(link: str, username: str = "", password: str = "") -> SourceIn
     if hx is not None and len(segs) == 4 and segs[0].lower() in ("live", "movie", "series"):
         out = "m3u8" if _ext_of(link) == "m3u8" else "ts"
         return _xtream("", unquote(segs[1]), unquote(segs[2]), out, segs[0].lower() == "live" and bool(_ext_of(link)))
+
+    # login/haslo w sciezce (host/USER/PASS, XUI /playlist/USER/PASS/m3u_plus) - zawsze sekrety,
+    # takze gdy same litery i krotkie (looks_secret ich nie lapie)
+    _register(*log.link_path_credentials(link))
 
     # e) host/USER/PASS
     if len(segs) == 2 and "." not in segs[1] and not parts.query:
@@ -527,6 +536,8 @@ class HttpClient:
         self._local = threading.local()
         # on_bytes(n): licznik pobranych bajtow biezacego zapytania (postep na ekranie przy duzych listach)
         self.on_bytes = None  # type: Optional[Callable[[int], None]]
+        # on_items(n): licznik pozycji wczytanych z duzej odpowiedzi JSON (lista kanalow, filmow, seriali)
+        self.on_items = None  # type: Optional[Callable[[int], None]]
         self.request_count = 0
         self._count_lock = threading.Lock()
 
@@ -723,7 +734,7 @@ class HttpClient:
         else:
             buf = self._get_buffer(url, max_bytes)   # bez kopii bytes(buf) - duze listy VOD (dziesiatki MB)
         try:
-            return parse_json_bytes(buf)
+            return parse_json_bytes(buf, self.on_items)
         finally:
             del buf
 
@@ -784,14 +795,151 @@ class HttpClient:
         return self._with_retry(url, _consume)
 
 
-def parse_json_bytes(data: bytes):
+class _JsonText(object):
+    """Tekst odpowiedzi kawalkami po JSON_PIECE bajtow (utf-8-sig, errors="replace") - bez jednego decode
+    dziesiatek MB."""
+
+    def __init__(self, data):
+        self._data = data
+        self._at = 3 if bytes(data[:3]) == codecs.BOM_UTF8 else 0     # jak decode("utf-8-sig")
+        self._dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self.done = False
+
+    def next(self) -> str:
+        while not self.done:
+            chunk = self._data[self._at:self._at + JSON_PIECE]
+            self._at += len(chunk)
+            self.done = self._at >= len(self._data)
+            text = self._dec.decode(chunk, self.done)
+            if text:
+                return text
+        return ""
+
+
+def _json_cut(buf: str, pos: int) -> int:
+    """Indeks ostatniego "}" w buforze, po ktorym jest "," - koniec paczki elementow tablicy (-1 = brak).
+    Zly wybor ("}," w zagniezdzonym obiekcie albo w napisie) wychodzi przy parsowaniu paczki."""
+    end = len(buf)
+    for _ in range(4):
+        cut = buf.rfind("}", pos, end)
+        if cut < 0:
+            return -1
+        nxt = _JSON_WS.match(buf, cut + 1).end()
+        if nxt < len(buf) and buf[nxt] == ",":
+            return cut
+        end = cut
+    return -1
+
+
+def _json_array(src: _JsonText, buf: str, pos: int, on_items=None, tail=None) -> list:
+    """Tablica najwyzszego poziomu po kawalkach. Paczka pelnych elementow ("[" + kawalek + "]") to jedno
+    krotkie wywolanie skanera C (klucze slownikow wspolne w paczce - pamiec jak przy json.loads); miedzy
+    paczkami interpreter oddaje GIL watkowi GUI (bez time.sleep(0) - zmierzone: czesty dobrowolny zwrot GIL
+    opoznia watek GUI). Wynik i bledy jak json.loads calego tekstu."""
+    scan = _JSON_DECODER.raw_decode
+    out = []  # type: list
+    state = 0             # 0: wartosc albo "]" (zaraz po "["), 1: wartosc (po ","), 2: "," albo "]"
+    no_batch_to = -1      # do tego miejsca bufora pojedynczo (paczka sie nie udala)
+    reported = 0
+    while True:
+        pos = _JSON_WS.match(buf, pos).end()
+        if pos >= len(buf):
+            if src.done:
+                raise ValueError("Niedokonczona tablica JSON")
+            no_batch_to -= pos
+            buf, pos = buf[pos:] + src.next(), 0
+            continue
+        c = buf[pos]
+        if state == 2:
+            if c == ",":
+                state, pos = 1, pos + 1
+                continue
+            if c == "]":
+                pos += 1
+                break
+            raise ValueError("Oczekiwano , albo ]")
+        if state == 0 and c == "]":
+            pos += 1
+            break
+        items = None
+        if pos > no_batch_to:
+            cut = _json_cut(buf, pos)
+            if cut > pos:
+                part = "[" + buf[pos:cut + 1] + "]"
+                try:
+                    items, end = scan(part)
+                    if end != len(part):
+                        raise ValueError("Paczka nie konczy sie na elemencie")
+                except ValueError:
+                    items = None
+                    no_batch_to = cut
+                else:
+                    out.extend(items)
+                    pos = cut + 1
+                del part
+        if items is None:
+            try:
+                obj, end = scan(buf, pos)
+            except ValueError:
+                if src.done:
+                    raise
+                end = len(buf)
+            nxt = _JSON_WS.match(buf, end).end()
+            if not src.done and (nxt >= len(buf) or buf[nxt] not in ",]"):
+                no_batch_to -= pos                    # element (np. liczba "-2.") ciagnie sie w nastepnym kawalku
+                buf, pos = buf[pos:] + src.next(), 0
+                continue
+            out.append(obj)
+            pos = end
+        state = 2
+        if on_items is not None and len(out) - reported >= JSON_YIELD_ITEMS:
+            reported = len(out)
+            try:
+                on_items(reported)
+            except Exception:  # noqa: BLE001 - postep nie moze przerwac wczytywania
+                pass
+    rest = buf[pos:]
+    while True:
+        if tail and rest.strip():                 # tail: jeden znak zamykajacy koperte (np. "}" w cache)
+            rest = rest.lstrip()
+            if rest[0] != tail:
+                raise ValueError("Dodatkowe dane po tablicy JSON")
+            rest, tail = rest[1:], None
+            continue
+        if rest.strip():
+            raise ValueError("Dodatkowe dane po tablicy JSON")
+        if src.done:
+            break
+        rest = src.next()
+    if tail:
+        raise ValueError("Niedokonczona koperta JSON")
+    if on_items is not None and reported and len(out) != reported:
+        try:
+            on_items(len(out))
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def parse_json_bytes(data: bytes, on_items=None):
+    """JSON z bajtow odpowiedzi. Tablica najwyzszego poziomu (listy kanalow, filmow, seriali) jest
+    dekodowana i parsowana kawalkami - jedno json.loads 40 MB trzymalo GIL sekundami i zamrazalo GUI
+    Enigmy; on_items(n) = postep "wczytano n pozycji". Inne odpowiedzi (male slowniki) jak dotad."""
     if data is None:
         raise ParseError("Pusta odpowiedz serwera.")
-    text = data.decode("utf-8-sig", errors="replace").strip()
-    if not text:
+    src = _JsonText(data)
+    buf = ""
+    while not buf and not src.done:
+        buf = src.next().lstrip()
+    if not buf:
         raise ParseError("Pusta odpowiedz serwera (oczekiwano JSON).")
     try:
-        return json.loads(text)
+        if buf[0] == "[":
+            return _json_array(src, buf, 1, on_items)
+        parts = [buf]
+        while not src.done:
+            parts.append(src.next())
+        return json.loads("".join(parts).strip())
     except (ValueError, RecursionError):   # RecursionError: zlosliwie zagniezdzony JSON ("[[[[...")
         raise ParseError("Nieprawidłowa odpowiedź serwera (oczekiwano JSON).")
 
@@ -1520,6 +1668,44 @@ def fetch_series_episodes(client: XtreamClient, series: List[SeriesInfo], cache:
 
 # ====================================================================== cache
 
+def _cache_payload(key: str, t: int, value) -> bytes:
+    """Bajty jak json.dumps({"k", "t", "v"}, ensure_ascii=False, separators=(",", ":")).encode(), ale duza
+    lista (caly katalog filmow) paczkami po JSON_DUMP_ITEMS - jedno json.dumps 40 MB trzymalo GIL sekundami."""
+    def dumps(obj):
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    if not isinstance(value, list) or len(value) <= JSON_DUMP_ITEMS:
+        return dumps({"k": key, "t": t, "v": value}).encode("utf-8")
+    parts = []
+    for i in range(0, len(value), JSON_DUMP_ITEMS):
+        parts.append(dumps(value[i:i + JSON_DUMP_ITEMS])[1:-1].encode("utf-8"))
+    head = dumps({"k": key, "t": t, "v": []})[:-3]       # '{"k":...,"t":...,"v":'
+    return head.encode("utf-8") + b"[" + b",".join(parts) + b"]}"
+
+
+_CACHE_HEAD = re.compile(r'\{"k":("(?:[^"\\]|\\.)*"),"t":(-?\d+(?:\.\d+)?),"v":[ \t\n\r]*\[')
+_CACHE_SMALL = 1024 * 1024        # cache: mniejsze pliki (po gzip) jednym json.loads jak dotad
+
+
+def _cache_load(data: bytes):
+    """Koperta {"k","t","v"} z bajtow pliku cache. Duza lista (caly katalog) jest parsowana kawalkami jak
+    w parse_json_bytes - jedno json.loads 50 MB seriali trzymalo GIL sekundami i zamrazalo GUI. Male
+    wartosci, slowniki i pliki starszych wersji (inny uklad naglowka) jak dotad. Bledy: ValueError."""
+    if len(data) <= _CACHE_SMALL:
+        return json.loads(data.decode("utf-8"))
+    src = _JsonText(data)
+    buf = ""
+    m = None
+    while not src.done and len(buf) < 65536:
+        buf += src.next()
+        m = _CACHE_HEAD.match(buf)
+        if m:
+            break
+    if m is None:
+        return json.loads(data.decode("utf-8"))
+    value = _json_array(src, buf, m.end(), tail="}")
+    return {"k": json.loads(m.group(1)), "t": json.loads(m.group(2)), "v": value}
+
+
 class DiskCache:
     """Cache odpowiedzi JSON na dysku: <sha1(klucz)>.json.gz, 0600, TTL."""
 
@@ -1538,6 +1724,10 @@ class DiskCache:
     def _path(self, key: str) -> str:
         return os.path.join(self.directory, hashlib.sha1(key.encode("utf-8")).hexdigest() + self.SUFFIX)
 
+    def has(self, key: str) -> bool:
+        """Plik pod kluczem istnieje (bez wczytywania - dla watku GUI)."""
+        return os.path.isfile(self._path(key))
+
     def get(self, key: str):
         p = self._path(key)
         try:
@@ -1546,11 +1736,11 @@ class DiskCache:
         except OSError:
             return None
         try:
-            obj = json.loads(gzip.decompress(raw).decode("utf-8"))
+            obj = _cache_load(gzip.decompress(raw))
             if not isinstance(obj, dict) or obj.get("k") != key:
                 return None
             ts = float(obj.get("t", 0))
-        except (OSError, EOFError, ValueError, TypeError, zlib.error):
+        except (OSError, EOFError, ValueError, TypeError, RecursionError, zlib.error):
             compat.remove_file(p)
             return None
         if _now() - ts > self.ttl:
@@ -1563,8 +1753,8 @@ class DiskCache:
         try:
             with open(p, "rb") as f:
                 raw = f.read()
-            obj = json.loads(gzip.decompress(raw).decode("utf-8"))
-        except (OSError, EOFError, ValueError, TypeError, zlib.error):
+            obj = _cache_load(gzip.decompress(raw))
+        except (OSError, EOFError, ValueError, TypeError, RecursionError, zlib.error):
             return None, 0
         if not isinstance(obj, dict) or obj.get("k") != key:
             return None, 0
@@ -1578,8 +1768,7 @@ class DiskCache:
         if not self._ok:
             return
         try:
-            payload = json.dumps({"k": key, "t": int(_now()), "v": value}, ensure_ascii=False,
-                                 separators=(",", ":")).encode("utf-8")
+            payload = _cache_payload(key, int(_now()), value)
             data = gzip.compress(payload, compresslevel=6, mtime=0)
             compat.atomic_write_bytes(self._path(key), data, 0o600)
         except (OSError, TypeError, ValueError) as e:

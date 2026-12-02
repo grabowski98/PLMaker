@@ -429,6 +429,27 @@ def test_cities_rows_and_summary():
     assert ui_lists.cities_summary(["rzeszow", "lublin", "opole", "kielce"]) == "4 miasta"
 
 
+
+def test_epg_source_rows_zero_backup_and_status_by_design():
+    opts = types.SimpleNamespace(epg_main=True, epg_backup=True, epg_provider=False)
+    rows = ui_lists.epg_source_rows(opts, {"by_source": {"iptvepg": 203, "epgshare01": 0}}, xtream=False)
+    by = dict((r.id, r) for r in rows)
+    assert by["epgshare01"].right == "dodatkowo: 0 (nic ponad źródła wyżej)"
+    cov = {"missing": ["TV Mazowsze"], "expected_names": ["24/7 Bajki"]}
+    assert ui_lists.epg_status_text("k", "24/7 Bajki", None, cov) ==         "brak – kanał bez programu z założenia (24/7, VOD, wydarzenia)"
+    assert ui_lists.epg_status_text("k", "TV Mazowsze", None, cov).startswith("brak – nie znaleziono")
+    assert ui_lists.epg_status_text("k", "TVP 1", None, cov) == "automatycznie"
+
+
+def test_channel_info_donor_channel_epg_from_donor():
+    # §17.8: kanal z ref_from nie jest "brak – nie znaleziono programu" (coverage go pomija)
+    opts = types.SimpleNamespace(quality_pref="hd_first", bouquet_name_clean=True, service_type_live=5002)
+    ov = {"live:tvn24": {"ref_from": "1:0:19:3DCD:640:13E:820000:0:0:0:", "ref_from_name": "TVN 24 (sat)"}}
+    rows = ui_lists.channel_rows("1", _index(), ov, opts)
+    text = ui_lists.channel_info_text(rows[0], _index(), opts, {"missing": [rows[0].base_name()]})
+    assert "EPG i logo z kanału: TVN 24 (sat)" in text
+    assert "Program TV (EPG): z kanału dawcy" in text and "nie znaleziono" not in text
+
 def test_epg_sources_rows_and_empty_save():
     opts = types.SimpleNamespace(epg_main=True, epg_backup=False, epg_provider=False)
     rows = ui_lists.epg_source_rows(opts, {"by_source": {"iptvepg": 280, "epgshare01": 21}}, xtream=False)
@@ -470,6 +491,33 @@ def test_open_categories_flow(e2root, sync_threads, monkeypatch):
     assert results and results[0].selected_ids() == ["10", "12"]
     sel = selmod.load()
     assert [it.id for it in sel.live.items if it.on] == ["10", "12"]
+
+
+def test_open_categories_after_server_change_drops_old_categories(e2root, sync_threads, monkeypatch):
+    """Ekran "Bukiety kanalow" po zmianie serwera (link zapisany np. z panelu WWW, a w selection.json
+    zostal stary wybor): stare kategorie nie wisza jako "brak u dostawcy"."""
+    selmod = pytest.importorskip("PLMaker.selection")
+    from PLMaker import settings, worker
+    from PLMaker.model import SelItem, SourceConfig
+    settings.save_source(SourceConfig(link="http://nowy.example.invalid:8080", username="u1", password="p1"))
+    sel = selmod.load()
+    sel.live.items = [SelItem(id="1", provider_name="IPTV SPORT", on=True),
+                      SelItem(id="2", provider_name="IPTV DZIECI", on=True, missing_since=1764000000)]
+    sel.live.known = ["1", "2"]
+    sel.live.provider = settings.provider_fingerprint("http://stary.example.invalid:8080")
+    selmod.save(sel)
+    cats = [("1", "PL| OGÓLNOTEMATYCZNE HD/RAW"), ("11", "PL| MAX PPV"), ("12", "DE| SPORT")]
+    monkeypatch.setattr(worker, "fetch_categories", lambda kind, max_age_s=3600, cancel=None: list(cats))
+    s = FakeSession()
+    ui_lists.open_categories(s, "live", lambda *a: None, ask_update=False)
+    cb, cls, args, kw = s.opened.pop()
+    scr = cls(s, *args, **kw)
+    assert [r.id for r in scr.model.rows] == ["1", "11", "12"]
+    assert [r.on for r in scr.model.rows] == [True, False, False]       # jak pierwsze pobranie
+    scr._act_green()
+    saved = selmod.load().live
+    assert not any(it.missing_since for it in saved.items)
+    assert saved.provider == settings.provider_fingerprint("http://nowy.example.invalid:8080")
 
 
 def test_open_cities_and_favourites_persist(e2root, monkeypatch):
@@ -552,3 +600,154 @@ def test_rows_render_with_fake_enigma(fake_enigma, monkeypatch):
     assert "TVP 3" in s.last()[2][0]
     pick = mod.PLMakerChannelPicker(s, _channels(), ["tvn"])
     assert len(pick["list"].list) == 5
+
+
+# ------------------------------------------------------------------ audyt ui_lists (2.1.7)
+
+def _epg_sources_screen():
+    opts = types.SimpleNamespace(epg_main=True, epg_backup=True, epg_provider=False, epg_ovh=False)
+    rows = ui_lists.epg_source_rows(opts, None, xtream=True)
+    s = FakeSession()
+    # jak open_epg_sources: bez wlasnych akcji MENU, przesuwanie wlaczone
+    scr = ui_lists.PLMakerChecklist(s, "epg_sources", "Źródła", rows, None, None, True, False,
+                                    lambda row: row.hint, None, ask_update=False)
+    return s, scr
+
+
+def _states(scr):
+    return dict((r.id, r.on) for r in scr.model.rows)
+
+
+def test_epg_sources_menu_offers_move_and_does_not_invert():
+    s, scr = _epg_sources_screen()
+    before = _states(scr)
+    assert before["provider"] is False and before["iptvepg"] is True
+    scr._act_menu()
+    keys = [k for _label, k in s.last()[3]["list"]]
+    assert "move" in keys and "invert" in keys and "order" in keys
+    assert _states(scr) == before and not scr.model.dirty
+    scr._goto(2)
+    _choose(s, "move")
+    assert scr._moving
+
+
+def test_epg_sources_yellow_asks_each_confirmation_separately():
+    s, scr = _epg_sources_screen()
+    scr._act_yellow()
+    assert s.last()[2][0] == ui_lists._OVH_CONFIRM
+    s.answer(True)                                     # licencja epg.ovh - Tak
+    assert _states(scr)["epgovh"] is True and _states(scr)["provider"] is False
+    assert s.last()[2][0] == ui_lists._PROVIDER_EPG_CONFIRM
+    s.answer(False)                                    # login i haslo - Nie
+    assert _states(scr)["provider"] is False and not s.opened
+
+
+def test_epg_sources_invert_asks_before_enabling_provider():
+    s, scr = _epg_sources_screen()
+    scr._act_menu()
+    _choose(s, "invert")
+    st = _states(scr)
+    assert st["iptvepg"] is False and st["provider"] is False and st["epgovh"] is False
+    assert s.last()[2][0] == ui_lists._OVH_CONFIRM
+    s.answer(False)
+    assert s.last()[2][0] == ui_lists._PROVIDER_EPG_CONFIRM
+    s.answer(True)
+    assert _states(scr)["provider"] is True and _states(scr)["epgovh"] is False
+
+
+def _moving_keys(scr):
+    return [e[0][0] for e in scr["list"].list if any("↕" in str(p) for p in e[1:])]
+
+
+def test_move_marker_stays_on_moved_row():
+    rows = [Row(id=x, label=x) for x in "ABCDE"]
+    s, scr = _checklist(rows)
+    scr._goto(1)
+    scr.keyStartMove()
+    assert _moving_keys(scr) == ["B"]
+    scr._act_down()
+    assert [r.id for r in scr.model.rows] == list("ACBDE") and _moving_keys(scr) == ["B"]
+    scr._act_down()
+    assert _moving_keys(scr) == ["B"]
+    scr._act_up()
+    assert _moving_keys(scr) == ["B"]
+    pick = ui_lists.PLMakerChannelPicker(s, _channels(), ["tvn24", "tvp1", "tvn"])
+    pick.keyToggleView()
+    pick._goto(0)
+    pick.keyStartMove()
+    pick._act_down()
+    assert pick.model.keys == ["tvp1", "tvn24", "tvn"] and _moving_keys(pick) == ["tvn24"]
+
+
+def _many_channels(n=14000):
+    return [PickerChannel("k%05d" % i, "Kanał %05d %s" % (i, "TVN" if i % 50 == 0 else "Polsat"),
+                          "KATEGORIA %d" % (i % 40)) for i in range(n)]
+
+
+def test_picker_ok_and_arrows_do_not_rebuild_14k_rows(monkeypatch):
+    s = FakeSession()
+    scr = ui_lists.PLMakerChannelPicker(s, _many_channels(), [])
+    calls = {"build": 0, "fold": 0}
+    real_build, real_fold = ui_lists.build_row_entry, ui_lists.fold
+
+    def build(*a, **k):
+        calls["build"] += 1
+        return real_build(*a, **k)
+
+    def fold(text):
+        calls["fold"] += 1
+        return real_fold(text)
+
+    monkeypatch.setattr(ui_lists, "build_row_entry", build)
+    monkeypatch.setattr(ui_lists, "fold", fold)
+    scr._goto(3)
+    scr._act_ok()
+    assert calls["build"] <= 2 and scr.model.keys == ["k00003"]
+    assert scr["list"].list[3] == scr._rows[3] and "k00003" in str(scr["list"].list[3][0])
+    scr.model.set_query("tvn")
+    scr._render(0)
+    calls["fold"] = 0
+    calls["build"] = 0
+    scr._act_down()
+    scr._act_down()
+    assert calls["fold"] == 0 and calls["build"] == 0
+    scr._act_ok()
+    assert calls["build"] <= 2 and scr.model.keys == ["k00003", scr.model.visible()[2].key]
+
+
+def test_picker_ok_refreshes_one_row_on_openatv_73_and_75():
+    s = FakeSession()
+    scr = ui_lists.PLMakerChannelPicker(s, _channels(), [])
+    lst = scr["list"]
+    lst.l = types.SimpleNamespace(invalidated=[], invalidateEntry=lambda i: lst.l.invalidated.append(i))
+    lst.updateEntry = None                             # atrapa odpowiada na kazda nazwe - jak MenuList 7.3
+    scr._goto(1)
+    scr._act_ok()                                      # 7.3: bez updateEntry
+    assert lst.l.invalidated == [1] and lst.list[1] is scr._rows[1]
+    updated = []
+    lst.updateEntry = lambda i, e: updated.append((i, e))
+    scr._act_ok()                                      # 7.5+: MenuList.updateEntry
+    assert updated and updated[0][0] == 1 and not scr.model.keys
+
+
+def test_picker_visible_cache_follows_changes():
+    m = PickerModel(_channels(), ["tvn24", "zniknal"])
+    fresh = lambda: [c.key for c in m._compute_visible()]   # noqa: E731
+    m.set_query("sport")
+    assert [c.key for c in m.visible()] == fresh() == ["polsatsport1", "polsatsport2"]
+    m.toggle(0)
+    m.set_only_selected(True)
+    assert [c.key for c in m.visible()] == fresh() == ["polsatsport1"]
+    m.set_query("")
+    assert [c.key for c in m.visible()] == fresh() == ["tvn24", "zniknal", "polsatsport1"]
+    m.move(2, -2)
+    assert [c.key for c in m.visible()] == fresh() == ["polsatsport1", "tvn24", "zniknal"]
+    m.toggle(1)
+    assert [c.key for c in m.visible()] == fresh() == ["polsatsport1", "zniknal"]
+    m.invert_visible()
+    assert m.visible() == [] and fresh() == []
+    m.set_only_selected(False)
+    m.keys.append("tvn")
+    m.clear_all()
+    m.set_only_selected(True)
+    assert m.visible() == []

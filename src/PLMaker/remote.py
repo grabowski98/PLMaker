@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Grabowski98
 #
 # IPC bez sieci: polecenie "plmaker update [media]" zapisuje atomowo plik /tmp/plmaker.trigger
-# (jedna linia: "channels" albo "media"). Wtyczka co 5 s sprawdza tylko, czy plik istnieje (eTimer w watku GUI,
+# (jedna linia: "channels" albo "media"; "plmaker epg" - "epg"). Wtyczka co 5 s sprawdza tylko, czy plik istnieje (eTimer w watku GUI,
 # bez watku i bez portu - dziala takze przy wszystkich funkcjach eksperymentalnych wylaczonych). Plik jest
 # przejmowany atomowym rename(), sprawdzany (zwykly plik, nie dowiazanie, wlasciciel = ten sam uzytkownik,
 # najwyzej 64 B, znana tresc), usuwany, a aktualizacja startuje raz.
@@ -27,10 +27,11 @@ TRIGGER_MAX_BYTES = 64
 WATCH_MS = 5000
 SCOPES = ("channels", "media")
 STARTUP_CLEAR = "startup_clear"                   # plmaker startup clear: wyczyszczenie kanalu startowego Enigmy
-ACTIONS = (STARTUP_CLEAR,)
-# aliasy przyjmowane w pliku (polecenie zapisuje zawsze "channels"/"media"/"startup_clear")
+EPG = "epg"                                       # plmaker epg: import programu TV (EPGImport) teraz
+ACTIONS = (STARTUP_CLEAR, EPG)
+# aliasy przyjmowane w pliku (polecenie zapisuje zawsze "channels"/"media"/"startup_clear"/"epg")
 _ALIASES = {"channels": "channels", "kanaly": "channels", "update": "channels",
-            "media": "media", "filmy": "media", STARTUP_CLEAR: STARTUP_CLEAR}
+            "media": "media", "filmy": "media", STARTUP_CLEAR: STARTUP_CLEAR, EPG: EPG}
 
 FIRST_RUN_AUTO_KEY = "first_run_autoupdate"
 FIRST_RUN_ASKED_KEY = "first_run_bouquets_asked"   # = ui.FIRST_RUN_KEY (§14.2): True = "Nie, dodaj poniżej"
@@ -42,6 +43,7 @@ LABELS = {"channels": "kanałów", "media": "filmów i seriali"}
 FIRST_RUN_NOTICE = ("PLMaker: pierwsza aktualizacja kanałów po instalacji.\n"
                     "Bukiety pojawią się za kilka minut – możesz dalej oglądać.")
 CLI_NOTICE = "PLMaker: aktualizacja %s zlecona poleceniem plmaker."
+EPG_NOTICE = "PLMaker: pobieranie programu TV zlecone poleceniem plmaker."
 
 
 # ---------------------------------------------------------------------------
@@ -161,6 +163,25 @@ def start_update(scope: str, on_done=None) -> Tuple[bool, str]:
     return True, "Zlecono aktualizację %s." % LABELS[scope]
 
 
+def start_epg() -> Tuple[bool, str]:
+    """plmaker epg: import programu TV przez EPGImport (watek GUI). (zlecono?, komunikat)."""
+    from . import epg, scheduler, settings, worker
+    if not getattr(settings.get_options(), "epg_enabled", True):
+        return False, "Program TV jest wyłączony w ustawieniach PLMaker."
+    if worker.get_worker().is_running():
+        return False, "Trwa aktualizacja kanałów – spróbuj po jej zakończeniu."
+    if not epg.has_enabled_sources():
+        return False, "Brak zaznaczonych źródeł PLMaker w EPGImport."
+    if epg.import_status()[0]:              # trwajacy import wystarczy - bez drugiego pelnego przebiegu
+        return True, "Import programu TV już trwa."
+    if epg.trigger_import(retry_if_running=False):
+        scheduler.note_epg_import()
+        return True, "Uruchomiono pobieranie programu TV."
+    if epg.import_status()[0]:
+        return True, "Import programu TV już trwa."
+    return False, "Nie udało się uruchomić pobierania programu TV (szczegóły w /tmp/plmaker.log)."
+
+
 # ---------------------------------------------------------------------------
 # obserwator pliku zlecenia + pierwsza aktualizacja
 # ---------------------------------------------------------------------------
@@ -189,7 +210,11 @@ class TriggerWatcher(object):
                 pass
 
     def tick(self) -> Optional[str]:
-        if self.stopped or compat.is_shutting_down():
+        if self.stopped:
+            return None
+        if compat.is_shutting_down():
+            if not compat.shutdown_final() and self.timer is not None:
+                self.timer.start(WATCH_MS, True)   # pytanie o restart ('Nie'): zlecenie czeka w pliku
             return None
         scope = None
         try:
@@ -210,6 +235,15 @@ class TriggerWatcher(object):
             if startup.clear_with_notice():
                 self.started_scopes.append(scope)
                 return scope
+            return None
+        if scope == EPG:
+            ok, msg = start_epg()
+            _log.info("Zlecenie plmaker (epg): %s", msg)
+            if ok:
+                self.started_scopes.append(scope)
+                compat.add_popup(EPG_NOTICE, "info", 6)
+                return scope
+            compat.add_popup("PLMaker: %s" % msg, "warning", 8)
             return None
         ok, msg = start_update(scope)
         _log.info("Zlecenie plmaker (%s): %s", scope, msg)
@@ -272,7 +306,11 @@ class FirstRun(object):
         settings.save_state(state)
 
     def tick(self) -> bool:
-        if self.stopped or compat.is_shutting_down() or not self.pending():
+        if self.stopped or not self.pending():
+            return False
+        if compat.is_shutting_down():
+            if not compat.shutdown_final():
+                self._arm(FIRST_RUN_RETRY_S)       # pytanie o restart ('Nie'): pierwsza aktualizacja pozniej
             return False
         from . import settings, worker
         if not (settings.load_source().link or "").strip():

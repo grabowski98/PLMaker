@@ -138,7 +138,8 @@ def pick_groups(groups: List[List], state: Optional[dict], limit: int) -> List[L
 
 
 def _single_connection_busy() -> bool:
-    """Konto z 1 polaczeniem i trwa ogladanie IPTV - drugie polaczenie (test) przerwaloby obraz."""
+    """Konto z 1 polaczeniem i trwa ogladanie albo nagrywanie IPTV - drugie polaczenie (test) przerwaloby obraz
+    albo nagranie."""
     try:
         from . import watchdog
         return watchdog.single_connection_busy()
@@ -149,7 +150,7 @@ def _single_connection_busy() -> bool:
 def run(groups: List[List], http, state: dict, throttle: Optional[Callable] = None,
         now: Optional[float] = None, probe_fn: Callable = probe, busy: Callable[[], bool] = None) -> dict:
     """Testuje grupy i zapisuje wyniki w state[STATE_KEY] (zwraca state). throttle(fn) - dlawik panelu.
-    busy() True (konto z 1 polaczeniem i ogladanie) - test przerwany, nic nie jest otwierane."""
+    busy() True (konto z 1 polaczeniem i ogladanie albo nagrywanie) - test przerwany, nic nie jest otwierane."""
     busy = _single_connection_busy if busy is None else busy
     now = int(time.time() if now is None else now)
     st = state.setdefault(STATE_KEY, {})
@@ -160,7 +161,7 @@ def run(groups: List[List], http, state: dict, throttle: Optional[Callable] = No
             if _cancel.is_set():
                 break
             if busy():
-                _log.info("Test strumieni wstrzymany: konto ma 1 polaczenie, a trwa ogladanie")
+                _log.info("Test strumieni wstrzymany: konto ma 1 polaczenie, a trwa ogladanie lub nagrywanie")
                 _cancel.set()
                 break
             url = ch.stream_url

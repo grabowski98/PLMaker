@@ -432,6 +432,36 @@ def test_auto_update_rejects_truncated_live_list(fakes, opts, root):
     assert res2.ok                                                      # recznie - uzytkownik widzi wynik
 
 
+def test_shrink_check_skips_stats_of_other_provider(root):
+    from PLMaker import settings
+    state = root / "etc" / "enigma2" / "plmaker" / "state.json"
+    fp_a = settings.provider_fingerprint("http://hosta.invalid:8080/get.php")
+    state.write_text(json.dumps({"stats": {"live_in": 14000}, "stats_provider": fp_a}), encoding="utf-8")
+    live = _live_channels(3)
+    other = worker.UpdateRequest(mode="auto", options=Options.defaults(),
+                                 source=SourceConfig(link="http://hostb.invalid:8080/get.php"))
+    worker._check_shrink(other, live)                                   # inny dostawca - bez bledu
+    same = worker.UpdateRequest(mode="auto", options=Options.defaults(),
+                                source=SourceConfig(link="http://hosta.invalid:8080/get.php"))
+    with pytest.raises(worker.ParseError):
+        worker._check_shrink(same, live)
+    state.write_text(json.dumps({"stats": {"live_in": 14000}}), encoding="utf-8")   # stan sprzed poprawki
+    with pytest.raises(worker.ParseError):
+        worker._check_shrink(same, live)
+
+
+def test_auto_update_after_provider_change_not_blocked(fakes, opts, root):
+    from PLMaker import settings
+    state = root / "etc" / "enigma2" / "plmaker" / "state.json"
+    settings.save_source(SourceConfig(link="http://olddostawca.invalid:8080/get.php"))
+    state.write_text(json.dumps({"stats": {"live_in": 900}}), encoding="utf-8")
+    settings.save_source(SourceConfig(link=LINK))                       # zmiana dostawcy
+    res, _ = worker.run_pipeline(_req(opts, mode="auto"), lambda p: None, threading.Event())
+    assert res.ok, res.error
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert saved["stats_provider"] == settings.provider_fingerprint(LINK)
+
+
 def test_run_exclusive_blocks_update(fakes, opts, root):
     w = worker.Worker()
     seen = []
@@ -518,6 +548,26 @@ def test_manual_update_reloads_and_imports_epg(fakes, opts, root):
     assert out[0].ok and fakes.reloads == 1 and fakes.epg_imports == 1
     w.start(_req(opts), lambda p: None, out.append)            # bez zmian -> bez przeladowania
     assert out[1].ok and out[1].changed is False and fakes.reloads == 1
+
+
+@pytest.mark.parametrize("schedule", ["daily", "epgimport"])
+def test_epg_import_after_update_only_for_new_channels(fakes, opts, root, monkeypatch, schedule):
+    # BACKLOG 4: przy "codziennie" nowe kanaly w channels.xml dostaja program TV od razu, nie o 05:00
+    opts.epg_schedule = schedule
+    w = worker.Worker()
+    out = []
+    w.start(_req(opts), lambda p: None, out.append)
+    assert out[0].ok and out[0].stats["epg_new_refs"] == 1 and fakes.epg_imports == 1
+    w.start(_req(opts), lambda p: None, out.append)            # bez zmian - bez importu
+    assert out[1].ok and not out[1].stats.get("epg_new_refs") and fakes.epg_imports == 1
+    two = {"PL KANAL 1 HD": "Kanal1.pl", "PL KANAL 2 HD": "Kanal2.pl"}
+    monkeypatch.setattr(worker.epg, "build_xmltv_index", lambda url, http, cache, cancel=None: dict(two))
+    w.start(_req(opts), lambda p: None, out.append)            # doszedl kanal z programem TV
+    assert out[2].ok and out[2].stats["epg_new_refs"] == 1 and fakes.epg_imports == 2
+    two.pop("PL KANAL 1 HD")
+    two["PL KANAL 2 HD"] = "Kanal2.inny"
+    w.start(_req(opts), lambda p: None, out.append)            # mniej kanalow / inne id - bez importu
+    assert out[3].ok and out[3].stats["epg_new_refs"] == 0 and fakes.epg_imports == 2
 
 
 def test_gui_bridge_timer_auto_popup(fakes, opts, root, monkeypatch):
@@ -733,6 +783,35 @@ def test_preview_details_other_and_no_epg():
     assert d["no_epg_count"] == 13                                         # bez radia, bez duplikatu z Ulubionych
     assert "Kanal X" in d["no_epg"] and "Radio Y" not in d["no_epg"]
 
+
+
+def test_preview_details_no_epg_by_design_counted_apart():
+    # 2.1.7: kanaly 24/7 / VOD / wydarzen bez programu nie sa liczone jako "bez EPG" (falszywy alarm)
+    n = {"sid": 0}
+
+    def ch(name):
+        n["sid"] += 1
+        c = Channel(name="PL " + name, stream_id=n["sid"], source_kind=KIND_LIVE)
+        c.clean_name = name
+        c.ref = ServiceRef(5002, n["sid"], 1, 1, 1)
+        return c
+    entries = [ch("Kanal X"), ch("24/7 Bajki"), ch("Polsat VOD Akcja"), ch("UEFA 1")]
+    res = BuildResult(ok=True, stats={"epg_mapped": 0, "epg_checked": 4}, plans=[
+        BouquetPlan(key="ogolne", title="Ogolne", kind=KIND_LIVE, entries=entries)])
+    d = worker.preview_details(res)
+    assert d["no_epg_count"] == 1 and d["no_epg"] == ["Kanal X"]
+    assert d["no_epg_expected"] == 3
+
+
+def test_preview_details_donor_channel_not_counted_as_no_epg():
+    # §17.8: kanal z ref_from ma program dawcy (map_channels go pomija, epg_ids puste)
+    c = Channel(name="PL TVN HD", stream_id=1, source_kind=KIND_LIVE, ref_from="1:0:19:3DCD:640:13E:820000:0:0:0:")
+    c.clean_name = "TVN HD"
+    c.ref = ServiceRef(5002, 1, 1, 1, 1)
+    res = BuildResult(ok=True, stats={"epg_mapped": 0, "epg_checked": 1}, plans=[
+        BouquetPlan(key="ogolne", title="Ogolne", kind=KIND_LIVE, entries=[c])])
+    d = worker.preview_details(res)
+    assert d["no_epg_count"] == 0 and d["no_epg"] == []
 
 def test_unique_refs_counts_favourite_copies_once():
     a = Channel(name="PL TVN", stream_id=1, source_kind=KIND_LIVE)

@@ -405,7 +405,8 @@ def test_secrets_not_in_config(fake_config):
 
 
 def test_new_provider_host_clears_category_selection(root):
-    """Zmiana serwera w linku: kategorie starego dostawcy nie zostaja jako "brak u dostawcy"."""
+    """Zmiana serwera w linku, wybor bez odcisku serwera (sprzed 2.1.7): kategorie starego dostawcy nie
+    zostaja jako "brak u dostawcy"."""
     from PLMaker import selection
     from PLMaker.model import SelItem, SourceConfig
     settings.save_source(SourceConfig(link="http://stary.example:8080/get.php?username=a&password=b"))
@@ -420,3 +421,51 @@ def test_new_provider_host_clears_category_selection(root):
     settings.save_source(SourceConfig(link="http://nowy.example:80/get.php?username=x&password=y"))
     s2 = selection.load()
     assert s2.live.items == [] and s2.live.known == [] and selection.is_first_fetch(s2, "live")
+
+
+def test_new_host_keeps_group_with_fingerprint_for_reconcile(root):
+    """Grupa z odciskiem serwera (2.1.7) zostaje po zmianie linku - rozstrzyga ja reconcile: ta sama lista
+    pod inna domena zachowuje wybor i nazwy, inny dostawca zaczyna od nowa."""
+    from PLMaker import selection
+    from PLMaker.model import Options, SelItem, SourceConfig
+    link_a = "http://dns.example.com/get.php?username=a&password=b"
+    settings.save_source(SourceConfig(link=link_a))
+    sel = selection.load()
+    sel.live.items = [SelItem(id="1", provider_name="PL| SPORT", on=True, name="Mój sport")]
+    sel.live.known = ["1"]
+    sel.live.provider = settings.provider_fingerprint(link_a)
+    sel.vod.items = [SelItem(id="5", provider_name="PL| FILMY", on=True)]   # bez odcisku (sprzed 2.1.7)
+    sel.vod.known = ["5"]
+    selection.save(sel)
+    link_b = "http://dns2.example.net/get.php?username=a&password=b"
+    settings.save_source(SourceConfig(link=link_b))
+    s2 = selection.load()
+    assert [it.id for it in s2.live.items] == ["1"]
+    assert s2.vod.items == [] and selection.is_first_fetch(s2, "vod")
+    selection.reconcile(s2, "live", [("1", "PL| SPORT"), ("2", "PL| NEWS")], None, Options.defaults(), 1764477060,
+                        provider=settings.provider_fingerprint(link_b))
+    it = [x for x in s2.live.items if x.id == "1"][0]
+    assert it.on and it.name == "Mój sport" and it.missing_since is None
+    # inny dostawca (te same ID, inne nazwy) - lista od nowa
+    s2.live.custom_order = True
+    selection.reconcile(s2, "live", [("1", "UK| MOVIES"), ("2", "UK| MUSIC"), ("3", "UK| KIDS")], None,
+                        Options.defaults(), 1764477060, provider=settings.provider_fingerprint("http://inny.example/"))
+    assert not any(x.name == "Mój sport" for x in s2.live.items) and s2.live.custom_order is False
+    assert [x.provider_name for x in s2.live.items] == ["UK| MOVIES", "UK| MUSIC", "UK| KIDS"]
+
+
+def test_default_port_is_same_server():
+    assert settings.host_from_link("http://h.example:80/x") == "h.example"
+    assert settings.host_from_link("https://h.example:443/x") == "h.example"
+    assert settings.host_from_link("https://h.example:80/x") == "h.example:80"
+    assert settings.host_from_link("h.example:80/x") == "h.example"
+    assert settings.provider_fingerprint("http://h/x") == settings.provider_fingerprint("http://h:80/x")
+
+
+def test_provider_fingerprint_depends_only_on_host():
+    fp = settings.provider_fingerprint("http://Serwer.Example:8080/get.php?username=a&password=b")
+    assert len(fp) == 12 and "serwer" not in fp
+    assert fp == settings.provider_fingerprint("http://serwer.example:8080/get.php?username=x&password=y")
+    assert fp != settings.provider_fingerprint("http://inny.example:8080/get.php?username=a&password=b")
+    assert settings.provider_fingerprint("") == ""
+    assert settings.provider_fingerprint("/media/hdd/lista.m3u")       # plik bez hosta - skrot sciezki

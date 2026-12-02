@@ -72,6 +72,7 @@ LIVE_SHRINK_MIN = 50            # ...o ile poprzednia miala co najmniej tyle kan
 
 SCOPE_ALL, SCOPE_CHANNELS, SCOPE_MEDIA = "all", "channels", "media"
 MEDIA_STATE_KEY = "media_update"        # state.json: ostatnie odswiezenie filmow i seriali
+MEDIA_IDLE_KEY = "media_idle"           # BuildResult.stats: automat nie mial czego odswiezac (bez popupu)
 
 
 @dataclass(repr=False)
@@ -104,6 +105,8 @@ class _Ctx(object):
         self.live_kept_old = False  # True = bukiety live z poprzedniej aktualizacji zostaly (brak nowych)
         # --- 1.1 (selection.json)
         self.selection = None       # model.Selection (None = interfejs 1.0)
+        self.selection_raw = None   # tresc selection.json przy wczytaniu (None = nie sprawdzac zmian)
+        self.selection_changed = False  # True = plik zmieniono w trakcie aktualizacji (nie nadpisywac)
         self.overrides = {}         # type: dict
         self.live_categories = []   # type: List[Tuple[str, str]]
         self.cat_counts = {}        # type: Dict[str, int]
@@ -155,13 +158,25 @@ class _TrackedProgress:
         self.last = p
         self._inner(p)
 
+    def _base(self, p) -> str:
+        text = getattr(p, "text", "") or STAGE_TEXT.get(p.stage, p.stage)
+        return text.split(" – pobrano ")[0].split(" – wczytano ")[0]
+
     def bytes_cb(self):
         def cb(n):
             p = self.last
             if p is None:
                 return
-            base = (getattr(p, "text", "") or STAGE_TEXT.get(p.stage, p.stage)).split(" – pobrano ")[0]
-            self._inner(Progress(p.stage, p.done, p.total, "%s – pobrano %.1f MB" % (base, n / 1048576.0)))
+            self._inner(Progress(p.stage, p.done, p.total, "%s – pobrano %.1f MB" % (self._base(p), n / 1048576.0)))
+        return cb
+
+    def items_cb(self):
+        """Licznik pozycji wczytywanych z duzej odpowiedzi JSON (provider.parse_json_bytes)."""
+        def cb(n):
+            p = self.last
+            if p is None:
+                return
+            self._inner(Progress(p.stage, p.done, p.total, "%s – wczytano %d pozycji" % (self._base(p), n)))
         return cb
 
 
@@ -607,6 +622,59 @@ def _preselect_media(group, pairs: List[Tuple[str, str]]) -> None:
     group.preselect_pending = False
 
 
+def _provider_fp(source) -> str:
+    """Skrot serwera dostawcy (settings.provider_fingerprint) albo "" (brak linku / modulu)."""
+    try:
+        from . import settings
+        return settings.provider_fingerprint(getattr(source, "link", "") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _selection_stale(ctx: "_Ctx") -> bool:
+    """True gdy w trakcie aktualizacji zapisano link do innego serwera: wybor uzgodniony ze starym
+    serwerem nie moze nadpisac wyczyszczonego selection.json."""
+    try:
+        from . import settings
+        now_fp = settings.provider_fingerprint(settings.load_source().link)
+    except Exception:  # noqa: BLE001
+        return False
+    run_fp = _provider_fp(ctx.req.source)
+    if now_fp and run_fp and now_fp != run_fp:
+        logger.warning("Zmieniono serwer dostawcy w trakcie aktualizacji - nie zapisuje starego wyboru bukietów")
+        return True
+    return False
+
+
+SELECTION_CHANGED_TEXT = "Wybór bukietów zmieniono w trakcie aktualizacji – zostanie uwzględniony przy następnej"
+
+
+def _selection_raw(selmod) -> Optional[str]:
+    """Obecna tresc selection.json ("" = brak pliku); None = modul bez selection_path (nie sprawdzac)."""
+    fn = getattr(selmod, "selection_path", None)
+    if not callable(fn):
+        return None
+    try:
+        return compat.read_text(fn(), "")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _selection_changed(ctx: "_Ctx", res: BuildResult) -> bool:
+    """True gdy selection.json zmieniono w trakcie aktualizacji (ekran S2/S7/S10f/S12, panel WWW): wybor
+    wczytany na starcie nie moze go nadpisac. Nowy wybor wejdzie przy nastepnej aktualizacji."""
+    raw = getattr(ctx, "selection_raw", None)
+    if raw is None:
+        return False
+    now = _selection_raw(_selection_module())
+    if now is None or now == raw:
+        return False
+    ctx.selection_changed = True
+    logger.warning("Wybór bukietów zmieniono w trakcie aktualizacji - nie nadpisuje go, wejdzie przy następnej")
+    _add_warning(res, SELECTION_CHANGED_TEXT)
+    return True
+
+
 def _reconcile(ctx: "_Ctx", kind: str, pairs: List[Tuple[str, str]], keys, now: int) -> None:
     """selection.reconcile (+ wstepne zaznaczenie przy pierwszym pobraniu) i wpisy do podgladu."""
     selmod = _selection_module()
@@ -619,7 +687,7 @@ def _reconcile(ctx: "_Ctx", kind: str, pairs: List[Tuple[str, str]], keys, now: 
             and not getattr(group, "ppv_pending", False):
         # pierwsze pobranie (5.4); migracja z flagami all_off/ppv_pending zostaje dla reconcile
         selmod.preselect_live(sel, pairs, opts)
-    rep = selmod.reconcile(sel, kind, pairs, keys, opts, now)
+    rep = selmod.reconcile(sel, kind, pairs, keys, opts, now, provider=_provider_fp(ctx.req.source))
     if kind != "live" and pairs and getattr(group, "preselect_pending", False):
         _preselect_media(group, pairs)          # reconcile nie obsluzyl flagi migracji - zaznacz polskie
     now_names = dict(before)
@@ -695,10 +763,24 @@ def _order_favourites(plans: List[BouquetPlan], sel) -> None:
 def _check_shrink(req: UpdateRequest, live: List[Channel]) -> None:
     if req.mode != "auto":
         return
+    state = _load_json(STATE_PATH)
     try:
-        prev_in = int((_load_json(STATE_PATH).get("stats") or {}).get("live_in") or 0)
+        prev_in = int((state.get("stats") or {}).get("live_in") or 0)
     except (TypeError, ValueError, AttributeError):
         prev_in = 0
+    # Statystyki innego dostawcy (zmiana linku) nie sa miara "obcietej" listy nowego. Stan sprzed
+    # stats_provider: zastepczo skrot dostawcy z wyboru kategorii live (reconcile).
+    saved = str(state.get("stats_provider") or "")
+    if not saved:
+        selmod = _selection_module()
+        try:
+            if selmod is not None and selmod.exists():
+                saved = str(getattr(selmod.load().live, "provider", "") or "")
+        except Exception:  # noqa: BLE001 - brak wyboru = dotychczasowa ochrona
+            saved = ""
+    cur = _provider_fp(req.source)
+    if saved and cur and saved != cur:
+        return
     if prev_in >= LIVE_SHRINK_MIN and len(live) < prev_in * LIVE_SHRINK_RATIO:
         raise ParseError("dostawca zwrócił tylko %d z ok. %d kanałów (obcięta odpowiedź?) – "
                          "bukiety pozostawiono bez zmian; uruchom aktualizację ręcznie, "
@@ -739,7 +821,13 @@ def _live_v11(ctx: "_Ctx", si, http, cancel, progress, res: BuildResult, plans: 
     _reconcile(ctx, "live", pairs, keys_by_category(live), int(time.time()))
     _set_stream_scores(opts)
     ctx.all_live = live
-    live_plans, stats, entries = _unpack_live(cleaner.process_live(live, pairs, opts, sel, ctx.overrides))
+    if _accepts(cleaner.process_live, "progress"):
+        def clean_cb(done, total):
+            _report(progress, "clean", done, total, "Porządkowanie kanałów: %d z %d" % (done, total))
+        result = cleaner.process_live(live, pairs, opts, sel, ctx.overrides, progress=clean_cb)
+    else:
+        result = cleaner.process_live(live, pairs, opts, sel, ctx.overrides)
+    live_plans, stats, entries = _unpack_live(result)
     ctx.index_entries = entries if isinstance(entries, list) else None
     for k, v in stats.items():
         if isinstance(v, bool):
@@ -1124,12 +1212,14 @@ def _save_channels_index(data: dict) -> None:
                              json.dumps(data, ensure_ascii=False, sort_keys=True) + "\n", 0o644)
 
 
-def _finish_v11(ctx: "_Ctx", res: BuildResult, cancel=None) -> None:
+def _finish_v11(ctx: "_Ctx", res: BuildResult, cancel=None, save_selection: bool = True) -> None:
     """Po zbudowaniu (takze w podgladzie): zapis selection.json, channels_index.json i listy
-    kanalow programu TV. Bledy tylko jako ostrzezenia - nie blokuja zapisu bukietow."""
+    kanalow programu TV. Bledy tylko jako ostrzezenia - nie blokuja zapisu bukietow.
+    save_selection=False: selection.json zmieniono w trakcie aktualizacji - zostaje jak jest."""
     selmod = _selection_module()
     try:
-        selmod.save(ctx.selection)
+        if save_selection:
+            selmod.save(ctx.selection)
     except Exception as e:  # noqa: BLE001
         _add_warning(res, "Nie zapisano wyboru bukietów (selection.json): " + _error_text(e))
     try:
@@ -1302,6 +1392,8 @@ def _save_state(ctx: _Ctx, res: BuildResult) -> None:
             state["last_success"] = now
             state["changed"] = bool(res.changed)
             state["stats"] = dict((k, int(v)) for k, v in sorted(res.stats.items()))
+            if "live_in" in res.stats:
+                state["stats_provider"] = _provider_fp(ctx.req.source)
             if res.backup_dir:
                 state["last_backup"] = res.backup_dir
             if ctx.epg_coverage is not None:
@@ -1361,6 +1453,7 @@ def _build(req: UpdateRequest, progress, cancel, ctx: _Ctx, res: BuildResult):
     if progress is not None:
         try:
             http.on_bytes = progress.bytes_cb()
+            http.on_items = progress.items_cb()
         except AttributeError:      # atrapa klienta w testach
             pass
     ctx.http = http
@@ -1478,6 +1571,7 @@ def _build_v11(req: UpdateRequest, progress, cancel, ctx: _Ctx, res: BuildResult
     """Budowanie 1.1: kategorie dostawcy + selection.json (UX_SPEC 5, 6)."""
     selmod = _selection_module()
     ctx.selection = selmod.load()
+    ctx.selection_raw = _selection_raw(selmod)   # po load: uszkodzony plik jest juz przemianowany na .bad
     ctx.overrides = _load_overrides()
     plans = []  # type: List[BouquetPlan]
     keep_kinds = set()
@@ -1522,7 +1616,7 @@ def _clear_reorder(ctx: _Ctx) -> None:
     if _layout(ctx.options) != "thematic" or _scope(ctx.req) == SCOPE_MEDIA:
         return
     fn = getattr(_selection_module(), "clear_thematic_reorder", None)
-    if callable(fn):
+    if callable(fn) and not getattr(ctx, "selection_changed", False):   # nowy wybor z ekranu moze znow prosic o kolejnosc
         fn()
     sel.thematic.reorder_pending = False
 
@@ -1558,6 +1652,7 @@ def _map_epg(ctx: _Ctx, cancel, progress, res: BuildResult, si, http) -> None:
                          % (es.description, _error_text(e)))
     if opts.epg_provider and si.kind == "xtream":
         indexes["provider"] = {}
+    _report(progress, "epg_index", text="Dopasowanie programu TV do kanałów")
     try:
         if ctx.selection is not None and _accepts(epg.map_channels, "manual"):
             overrides = ctx.overrides if ctx.overrides else _load_overrides()
@@ -1606,12 +1701,19 @@ def _finish_build(req: UpdateRequest, progress, cancel, ctx: _Ctx, res: BuildRes
         _map_epg(ctx, cancel, progress, res, si, http)
 
     # ---- 1.1: wybor, indeks kanalow, lista programow TV (takze w podgladzie)
-    if ctx.selection is not None and _scope(req) == SCOPE_MEDIA:
+    if ctx.selection is not None and _selection_stale(ctx):
+        pass
+    elif ctx.selection is not None and _selection_changed(ctx, res):
+        if _scope(req) != SCOPE_MEDIA:       # indeks kanalow i lista programu TV - tak, selection.json - nie
+            _report(progress, "stage", text="Zapis listy kanałów")
+            _finish_v11(ctx, res, cancel, save_selection=False)
+    elif ctx.selection is not None and _scope(req) == SCOPE_MEDIA:
         try:                                 # 2.0: tylko wybor kategorii filmow/seriali - indeks kanalow zostaje
             _selection_module().save(ctx.selection)
         except Exception as e:  # noqa: BLE001
             _add_warning(res, "Nie zapisano wyboru bukietów (selection.json): " + _error_text(e))
     elif ctx.selection is not None:
+        _report(progress, "stage", text="Zapis wyboru i listy kanałów")
         _finish_v11(ctx, res, cancel)
 
     # ---- przygotowanie zapisu (nic nie zapisuje)
@@ -1639,6 +1741,16 @@ def _epg_would_change(ctx: _Ctx, opts: Options) -> bool:
         return bool(fn(ctx.live_channels, opts, ctx.source))
     except Exception:  # noqa: BLE001
         return False
+
+
+def _epg_refs() -> set:
+    fn = getattr(epg, "mapped_refs", None)
+    if not callable(fn):
+        return set()
+    try:
+        return set(fn())
+    except Exception:  # noqa: BLE001
+        return set()
 
 
 def _apply(ctx: _Ctx, staged, progress, cancel, res: BuildResult) -> BuildResult:
@@ -1678,7 +1790,10 @@ def _apply(ctx: _Ctx, staged, progress, cancel, res: BuildResult) -> BuildResult
                     bouquet.rotate_backups(int(opts.backups_keep))
                 except Exception as e:  # noqa: BLE001
                     _add_warning(res, "Nie udało się utworzyć kopii przed zapisem programu TV: " + _error_text(e))
+            old_refs = _epg_refs()
             written = epg.write_files(ctx.live_channels, opts, ctx.source) or []
+            if written:                     # nowe kanaly w channels.xml - import takze przy "codziennie"
+                res.stats["epg_new_refs"] = len(_epg_refs() - old_refs)
             res.files_written.extend(written)
             res.changed = res.changed or bool(written)
             if opts.epg_autoselect:
@@ -1826,9 +1941,17 @@ def run_media(req: UpdateRequest, progress, cancel) -> BuildResult:
         res.backup_dir = bres.backup_dir or res.backup_dir
         if not bres.ok:
             errors.append("Bukiety filmów i seriali: " + (bres.error or "błąd"))
+    idle = False
     if not library and not bouquets:
-        errors.append("Filmy i seriale są dostępne dla panelu Xtream (PLMaker Player) albo w trybie zgodności "
-                      "(Ustawienia → Filmy i seriale).")
+        if req.mode == "auto" and not errors:
+            # zrodlo bez Playera (M3U) i bukiety wylaczone: nie ma czego odswiezac - to nie blad
+            # (inaczej ponowienie co godzine i popup "nieudane")
+            idle = True
+            logger.info("Filmy i seriale: brak filmow do odswiezenia (zrodlo bez Playera, bukiety wylaczone)")
+        else:
+            errors.append("Filmy i seriale są dostępne dla panelu Xtream (PLMaker Player) albo w trybie "
+                          "zgodności (Ustawienia → Filmy i seriale).")
+    res.stats[MEDIA_IDLE_KEY] = int(idle)
     res.ok = not errors or (library and not bouquets)
     if errors:
         res.error = "; ".join(errors)
@@ -1878,7 +2001,7 @@ def preview_details(res: Optional[BuildResult], max_names: int = 8, max_no_epg: 
     bouquets: [(tytul, rodzaj, liczba, [pierwsze nazwy])], other: [wszystkie nazwy z bukietu "Inne"],
     epg_checked: czy EPG bylo dopasowywane, no_epg_count / no_epg: kanaly TV bez EPG (pierwsze nazwy)."""
     out = {"bouquets": [], "other": [], "other_title": "", "epg_checked": False,
-           "no_epg_count": 0, "no_epg": [], "report": _empty_report()}
+           "no_epg_count": 0, "no_epg": [], "no_epg_expected": 0, "report": _empty_report()}
     if res is None:
         return out
     rep_ = getattr(res, "report", None)
@@ -1895,7 +2018,11 @@ def preview_details(res: Optional[BuildResult], max_names: int = 8, max_no_epg: 
     if stats.get("epg_checked"):
         out["epg_checked"] = True
         missing = [c for c in _unique_refs(_plan_channels(plans, KIND_LIVE))
-                   if c.ref is not None and not c.epg_ids and not c.is_radio]
+                   if c.ref is not None and not c.epg_ids and not c.is_radio
+                   and not getattr(c, "ref_from", "")]   # §17.8: program dawcy
+        expected = [c for c in missing if epg.no_epg_by_design(c)]   # 24/7, VOD, wydarzenia - osobno
+        missing = [c for c in missing if not epg.no_epg_by_design(c)]
+        out["no_epg_expected"] = len(expected)
         out["no_epg_count"] = len(missing)
         out["no_epg"] = [_entry_name(c) for c in missing[:max_no_epg]]
     return out
@@ -2021,6 +2148,20 @@ def _epg_after_update(options: Options) -> bool:
     return scheduler.epg_schedule(options) == "after_update"
 
 
+def _epg_import_after_update(options: Options, res: BuildResult) -> bool:
+    """Import EPG po aktualizacji kanalow: "po aktualizacji" zawsze; "codziennie" i "wg EPGImport" tylko, gdy
+    do channels.xml doszly kanaly, ktorych tam nie bylo (inaczej bez programu do nastepnego terminu)."""
+    if _epg_after_update(options):
+        return True
+    try:
+        new = int((res.stats or {}).get("epg_new_refs") or 0)
+    except (TypeError, ValueError):
+        new = 0
+    if new:
+        logger.info("EPG: %d nowych kanalow w plikach EPGImport - import mimo harmonogramu", new)
+    return new > 0
+
+
 class GuiBridge(object):
     """Kolejka wypelniana z watku roboczego; timer (200 ms) oproznia ja w watku GUI.
     Bez Enigmy (PC/testy) zdarzenia sa dostarczane od razu."""
@@ -2112,7 +2253,7 @@ class GuiBridge(object):
                         experimental.after_bouquets_reloaded(self.options)
                     except Exception as e:  # noqa: BLE001
                         logger.warning("Blokada rodzicielska: %s", log.mask(str(e)))
-            if self.scope != SCOPE_MEDIA and self.options.epg_enabled and _epg_after_update(self.options):
+            if self.scope != SCOPE_MEDIA and self.options.epg_enabled and _epg_import_after_update(self.options, res):
                 try:
                     has = getattr(epg, "has_enabled_sources", None)
                     if callable(has) and not has():
@@ -2123,7 +2264,8 @@ class GuiBridge(object):
                         scheduler.note_epg_import()
                 except Exception as e:
                     logger.warning("Start importu EPG nieudany: %s", log.mask(str(e)))
-        if self.mode == "auto" and self.options.auto_notify:
+        idle = self.scope == SCOPE_MEDIA and res.ok and bool((res.stats or {}).get(MEDIA_IDLE_KEY))
+        if self.mode == "auto" and self.options.auto_notify and not idle:
             try:
                 text = media_summary_text(res) if self.scope == SCOPE_MEDIA else summary_text(res)
                 extra = new_categories_text(res, getattr(self.options, "new_categories", "notify")) \

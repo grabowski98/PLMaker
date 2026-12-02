@@ -88,6 +88,10 @@ class Job(object):
         self.item = dict(item)
         self.key = "%s:%s" % (item.get("kind"), item.get("id"))
         self.filename = safe_filename(item)
+        # .part z kluczem pozycji: dwie wersje tego samego filmu (4K/FHD, lektor/napisy) maja te sama nazwe
+        # docelowa - wznowienie dokleja tylko do wlasnego strumienia, nigdy do cudzego .part
+        self.part_name = "%s.%s-%s.part" % (self.filename, re.sub(r"[^A-Za-z0-9]", "", str(item.get("kind")))[:10],
+                                            re.sub(r"[^A-Za-z0-9]", "", str(item.get("id")))[:20])
         self.dest_dir = dest_dir
         self.status = QUEUED
         self.done = 0
@@ -102,7 +106,7 @@ class Job(object):
 
     @property
     def part(self) -> str:
-        return self.dest + ".part"
+        return os.path.join(self.dest_dir, self.part_name)
 
     @property
     def percent(self) -> int:
@@ -206,8 +210,8 @@ class DownloadManager(object):
     # --- wykonanie
     def _kick(self) -> None:
         with self._lock:
-            if self._running is not None:
-                return
+            if self._running is not None or compat.shutdown_final():
+                return                                 # zamykanie Enigmy: zadnego nowego watku z puli
             job = next((j for j in self.jobs if j.status == QUEUED), None)
             if job is None:
                 return
@@ -284,9 +288,23 @@ class DownloadManager(object):
             return
         if job.total and job.done < job.total:
             raise provider.FetchError("Połączenie przerwane (%s z %s)." % (human(job.done), human(job.total)))
-        os.replace(job.part, job.dest)
+        dest = _free_dest(job.dest)                    # inna wersja tego tytulu juz gotowa - nie nadpisujemy
+        job.filename = os.path.basename(dest)
+        os.replace(job.part, dest)
         job.status = DONE
         logger.info("Pobrano: %s", job.filename)
+
+
+def _free_dest(dest: str) -> str:
+    """Wolna nazwa pliku: 'Matrix (1999).mkv', potem 'Matrix (1999) (2).mkv' itd."""
+    if not os.path.exists(dest):
+        return dest
+    root, ext = os.path.splitext(dest)
+    for n in range(2, 1000):
+        cand = "%s (%d)%s" % (root, n, ext)
+        if not os.path.exists(cand):
+            return cand
+    raise provider.FetchError("Brak wolnej nazwy pliku: %s" % os.path.basename(dest))
 
 
 def _user_error(exc) -> str:

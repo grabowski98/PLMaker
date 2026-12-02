@@ -336,6 +336,7 @@ class SelGroup:
     all_off: bool = False                  # pierwszy reconcile dodaje wszystko odznaczone
     preselect_mode: str = "pl"             # dla preselect_pending: "pl" = polskie, "all" = wszystkie (bez 18+)
     reorder_pending: bool = False          # tematy: jednorazowo ulozyc bouquets.tv wg kolejnosci listy (migracja/reset)
+    provider: str = ""                     # skrot serwera dostawcy, z ktorym uzgodniono liste ("" = nieznany)
 
     def by_id(self) -> Dict[str, SelItem]:
         return {it.id: it for it in self.items}

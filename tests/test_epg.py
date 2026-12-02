@@ -507,3 +507,102 @@ def test_trigger_import_with_fake_epgimport(monkeypatch):
     assert calls == [("session", "SESJA"), "run"] and cfg.channelCache == {}
     running["v"] = True
     assert epg.trigger_import() is False
+
+
+# ------------------------------------------------------------------ 2.1.7: zapas z 0 kanalow, "bez programu z zalozenia"
+
+def test_backup_zero_is_logged_as_covered_by_earlier(opts, monkeypatch):
+    # epgshare01 ma te same kanaly co zrodlo glowne: 0 nowych to nie awaria - log mowi, ile juz pokryto
+    infos = []
+    monkeypatch.setattr(epg, "LOG", types.SimpleNamespace(info=lambda msg, *a: infos.append(msg % a),
+                                                          warning=lambda *a: None, debug=lambda *a: None))
+    tvp, tvn, x = chan(1, "tvp1", "TVP 1"), chan(2, "tvn24", "TVN24"), chan(3, "kanalx", "Kanal X")
+    counts = epg.map_channels([tvp, tvn, x], None, opts, {
+        "iptvepg": {"tvp1": "TVP1.pl", "tvn24": "TVN24.pl"},
+        "epgshare01": {"tvp1": "TVP.1.pl", "tvn24": "TVN.24.pl"}})
+    assert counts == {"iptvepg": 2, "epgshare01": 0}
+    line = [m for m in infos if m.startswith("EPG epgshare01")][0]
+    assert "zmapowano 0 z 3" in line and "wczesniejszych zrodel/recznie: 2" in line and "szukano: 1" in line
+    # samo epgshare01 (bez zrodla glownego) mapuje swoje kanaly - indeks dziala
+    for ch in (tvp, tvn, x):
+        ch.epg_ids.clear()
+    assert epg.map_channels([tvp, tvn, x], None, opts, {"epgshare01": {"tvp1": "TVP.1.pl", "tvn24": "TVN.24.pl"}}) \
+        == {"epgshare01": 2}
+
+
+def test_xmltv_index_epgshare01_style_ids():
+    # format epgshare01: id "Nazwa.Z.Kropkami.pl" + display-name; klucze z nazwy i z id
+    xml = ['<?xml version="1.0" encoding="UTF-8" ?>', '<tv generator-info-name="none">',
+           '<channel id="TVP.1.HD.pl"><display-name lang="pl">TVP 1 HD</display-name></channel>',
+           '<channel id="Polsat.Seriale.HD.pl"><display-name lang="pl">Polsat Seriale HD</display-name></channel>',
+           '<programme channel="TVP.1.HD.pl" start="20261202000000 +0000"></programme>', '</tv>']
+
+    class Lines:
+        def iter_lines(self, url):
+            return iter(xml)
+    index = epg.build_xmltv_index("https://example.invalid/epg.xml", Lines(), None)
+    assert "TVP.1.HD.pl" in index.values() and "Polsat.Seriale.HD.pl" in index.values()
+
+
+@pytest.mark.parametrize("name,group,expected", [
+    ("24/7 Bajki Smerfy", "PL| BAJKI", True),
+    ("Kolędy Góralskie", "PL| NA ŚWIĄTECZNIE 24/7 HD/RAW", True),
+    ("Polsat VOD Komedia", "PL| VOD", True),
+    ("PL VOD 205", "PL| FILMOWE", True),
+    ("Vevo Pop", "PL| MUZYCZNE", True),
+    ("Dance TV", "PL| MUZYCZNE", True),
+    ("UEFA Champions League 3", "PL| SPORT", True),
+    ("PDC Darts", "PL| SPORT", True),
+    ("TNT Sports 2", "UK| SPORT", True),
+    ("Play+ Event 1", "PL| CANAL+ ONLINE", True),
+    ("Mecz 1", "PL| WYDARZENIA NA ZYWO", True),
+    ("TV Mazowsze", "PL| REGIONALNE", False),          # zwykly kanal bez dopasowania - nadal "brak"
+    ("TVP Fast", "PL| OGOLNE", False),
+    ("Polsat Music", "PL| MUZYCZNE", False),
+    ("Discovery", "PL| DOKUMENT", False),
+    ("PL Wydarzenia 24", "PL| INFORMACYJNE HD/RAW", False),   # zwykle kanaly z "wydarzenia"/"live"/"now"
+    ("PL CANAL+ NOW HD", "PL| SPORTOWE HD/RAW", False),
+    ("PL MTV LIVE HD", "PL| MUZYCZNE HD/RAW", False),
+])
+def test_no_epg_by_design(name, group, expected):
+    ch = chan(1, "x", name, group=group)
+    assert epg.no_epg_by_design(ch) is expected
+    ch.epg_ids["iptvepg"] = "X.pl"                     # dopasowany kanal nigdy nie jest "z zalozenia"
+    assert epg.no_epg_by_design(ch) is False
+
+
+def test_coverage_separates_by_design_from_unmatched():
+    tvp = chan(1, "tvp1", "TVP 1")
+    tvp.epg_ids["iptvepg"] = "TVP1.pl"
+    bajki = chan(2, "x", "24/7 Bajki")
+    vod = chan(3, "y", "Polsat VOD Akcja")
+    regional = chan(4, "z", "TV Mazowsze")
+    manual = chan(5, "w", "Kanal Wlasny")
+    manual.epg_manual = True                           # recznie "Bez programu TV"
+    cov = epg.coverage([tvp, bajki, vod, regional, manual])
+    assert cov["matched"] == 1 and cov["total"] == 5
+    assert cov["missing"] == ["TV Mazowsze"]
+    assert cov["expected"] == 3
+    assert cov["expected_names"] == ["24/7 Bajki", "Kanal Wlasny", "Polsat VOD Akcja"]
+
+
+def test_coverage_skips_donor_channel_like_map_channels():
+    # §17.8: kanal z "EPG i logo z innego kanalu" ma program dawcy - nie jest "brak programu"
+    donor = chan(1, "tvnhd", "TVN HD", ref_from="1:0:19:3DCD:640:13E:820000:0:0:0:")
+    tvp = chan(2, "tvp1", "TVP 1")
+    tvp.epg_ids["iptvepg"] = "TVP1.pl"                 # donor zostaje bez epg_ids (map_channels go pomija)
+    cov = epg.coverage([donor, tvp])
+    assert "TVN HD" not in cov["missing"] and "TVN HD" not in cov["expected_names"]
+    assert cov["total"] == cov["matched"] == 1
+
+
+def test_coverage_keeps_all_names_over_200():
+    # INFO kanalu szuka nazwy w expected_names/missing - lista ucieta na 200 dawala "automatycznie"
+    chs = [chan(i, "b%d" % i, "24/7 Bajki %d" % i) for i in range(1, 251)]
+    chs += [chan(300 + i, "x%d" % i, "Regionalna %d" % i) for i in range(1, 251)]
+    chs.append(chan(999, "tvp1", "TVP 1"))
+    chs[-1].epg_ids["iptvepg"] = "TVP1.pl"
+    cov = epg.coverage(chs)
+    assert cov["expected"] == 250 and len(cov["expected_names"]) == 250
+    assert len(cov["missing"]) == 250 and "Regionalna 250" in cov["missing"]
+    assert "24/7 Bajki 250" in cov["expected_names"] and "TVP 1" not in cov["missing"]

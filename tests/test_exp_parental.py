@@ -141,6 +141,50 @@ def test_sync_blacklist_uses_enigma_api():
     assert pc.saved == 2
 
 
+def test_enigma_api_expands_new_channels_of_locked_bouquet():
+    """openATV: protectService pomija bukiet, ktory juz jest w blacklist, a usluge rozwija tylko wtedy -
+    nowe kanaly bukietu po aktualizacji musza trafic do blacklisty (open() przebudowuje z pliku)."""
+    f = "userbouquet.plmaker_live_dorosli.tv"
+    ref = parental.bouquet_ref(f)
+    content = {ref: ["A"]}
+
+    class OpenAtvPC(object):
+        def __init__(self):
+            self.blacklist, self.file = {}, []
+
+        def _expand(self, r):
+            self.blacklist[r] = "bouquet"
+            for s in content.get(r, []):
+                self.blacklist[s] = "service"
+
+        def protectService(self, r):
+            if r not in self.blacklist:
+                self._expand(r)
+
+        def unProtectService(self, r):
+            if r in self.blacklist:
+                self.blacklist.pop(r)
+                for s in content.get(r, []):
+                    self.blacklist.pop(s, None)
+
+        def save(self):
+            self.file = [r for r, kind in self.blacklist.items() if kind == "bouquet"]
+
+        def open(self):
+            self.blacklist = {}
+            for r in self.file:
+                self._expand(r)
+
+    pc = OpenAtvPC()
+    parental.set_pin("1234")
+    parental.set_options(bouquets=[f])
+    assert parental.sync_enigma_blacklist([f], path="unused", pc=pc) == "enigma"
+    assert "A" in pc.blacklist
+    content[ref] = ["B"]                                       # aktualizacja: A zniknal, B doszedl
+    parental.sync_enigma_blacklist([f], path="unused", pc=pc)
+    assert "B" in pc.blacklist and "A" not in pc.blacklist
+
+
 def test_require_pin_runs_on_ok_when_not_locked(monkeypatch):
     import sys
     monkeypatch.setitem(sys.modules, "Screens.InputBox", None)   # jak na PC: brak okna PIN-u

@@ -260,7 +260,7 @@ def test_prepare_file_sha_optional(root):
 
 def test_install_command_cleans_all_pyc():
     cmd = updater.install_command("/tmp/a b.ipk", "/usr/lib/enigma2/python/Plugins/Extensions/PLMaker")
-    assert cmd.startswith("opkg install --force-reinstall --force-downgrade '/tmp/a b.ipk'")
+    assert cmd.startswith("opkg install --force-reinstall --force-downgrade --no-install-recommends '/tmp/a b.ipk'")
     assert "-name '*.pyc'" in cmd and "-delete" in cmd and "__pycache__" in cmd and "rm -rf" in cmd
     assert cmd.index("opkg") < cmd.index("*.pyc")
     assert "exit $rc" in cmd
@@ -341,6 +341,7 @@ def test_screen_install_flow_asks_full_reboot(gui, ui_upd, monkeypatch):
     scr.keyGreen()
     s.answer(True)                                   # zainstalowac?
     assert ui_upd.REBOOT_QUESTION in s.top().text
+    assert "Zgemma H11S" in s.top().text and "ponad 2 minuty, odłącz zasilanie na 10 s" in s.top().text
     s.answer(True)                                   # restart dekodera
     top = s.top()
     assert type(top).__name__ == "TryQuitMainloop" and top.args == (2,)
@@ -353,6 +354,141 @@ def test_screen_404_shows_no_info(gui, ui_upd, monkeypatch):
     assert scr["key_green"].text == "Sprawdź ponownie"
 
 
+def test_from_file_searches_in_thread_and_back_closes(gui, ui_upd, monkeypatch):
+    """Audyt ui-2: listdir /media/hdd i odczyt .ipk poza watkiem GUI; Wstecz zamyka okno w trakcie szukania."""
+    pending = []
+    monkeypatch.setattr(compat, "run_in_thread", lambda fn, *a, **k: pending.append((fn, k)))
+    monkeypatch.setattr(updater, "find_local_ipks",
+                        lambda: (_ for _ in ()).throw(AssertionError("find_local_ipks w watku GUI")))
+    s = gui.session
+    scr = s.open(ui_upd.PLMakerUpdate, _info(sha="x"))
+    scr.keyFromFile()
+    assert [fn for fn, _k in pending] == [updater.find_local_ipks]
+    assert "Szukam plików" in scr["text"].text
+    scr.keyFromFile()                                    # drugi niebieski w trakcie - bez drugiego watku
+    assert len(pending) == 1
+    scr.keyBack()                                        # nie "Trwa instalacja" - okno sie zamyka
+    assert s.top() is None
+    pending[0][1]["on_done"]([("/tmp/a_plmaker.ipk", "9.1.0")])
+    assert s.top() is None and not s.opened("ChoiceBox")
+
+
+def test_from_file_found_opens_choice(gui, ui_upd, monkeypatch):
+    monkeypatch.setattr(updater, "find_local_ipks", lambda: [("/tmp/enigma2-plugin-extensions-plmaker_9.1.0_all.ipk",
+                                                             "9.1.0")])
+    s = gui.session
+    scr = s.open(ui_upd.PLMakerUpdate, _info(sha="x"))
+    scr.keyFromFile()
+    assert s.opened("ChoiceBox") and "wersja 9.1.0" in str(s.top().fs_args)
+    s.answer()
+    assert "Szukam plików" not in scr["text"].text and not scr._searching
+
+
 def test_notify_choices(gui, ui_upd):
     assert [lbl for lbl, _v in ui_upd.NOTIFY_CHOICES] == ["Tak", "Później", "Pokaż zmiany"]
     assert ui_upd.NOTIFY_TEXT % "2.1.0" == "Jest nowa wersja PLMaker 2.1.0 – zainstalować?"
+
+
+def test_install_ipk_rc_error_but_plmaker_installed_is_success(monkeypatch):
+    """2.1.7: opkg 255 przez cudzy pakiet (epgimport-rytec ze starego feedu), a PLMaker zainstalowany."""
+    results = _install_rc255(monkeypatch, "2.1.6", "2.1.7", "2.1.7", "Downloading ...epgimport-rytec... failed")
+    assert results[-1][0] is True and "2.1.7" in results[-1][1]
+    results = _install_rc255(monkeypatch, "2.1.6", "2.1.6", "2.1.6", "Downloading ...epgimport-rytec... failed")
+    assert results[-1][0] is False
+
+
+def _install_rc255(monkeypatch, before, after, files, output):
+    """install_ipk z opkg kod 255: wersja w bazie opkg przed/po, wersja z plikow wtyczki, wyjscie opkg."""
+    results = []
+    vers = iter([before, after])
+    monkeypatch.setattr(updater, "check_package", lambda p: "2.1.7")
+    monkeypatch.setattr(updater, "run_console", lambda cmd, cb: cb(255, output))
+    monkeypatch.setattr(updater, "clean_pyc", lambda pdir=None: 0)
+    monkeypatch.setattr(updater, "_save_cache", lambda d: None)
+    monkeypatch.setattr(updater, "installed_version", lambda pkg=updater.PACKAGE: next(vers))
+    monkeypatch.setattr(updater, "files_version", lambda pdir=None: files)
+    updater.install_ipk("/tmp/p.ipk", lambda ok, msg: results.append((ok, msg)))
+    return results
+
+
+def test_install_ipk_rc_error_same_version_before_is_failure(monkeypatch):
+    """Reinstalacja tej samej wersji, opkg bez blokady (kod != 0) - .control mial ja juz wczesniej."""
+    results = _install_rc255(monkeypatch, "2.1.7", "2.1.7", "2.1.7", "Could not lock /run/opkg.lock")
+    assert results[-1][0] is False
+
+
+def test_install_ipk_rc_error_half_installed_is_failure(monkeypatch):
+    """Pelny flash: .control nowej wersji zapisany przed rozpakowaniem plikow."""
+    out = "Failed to extract data files for enigma2-plugin-extensions-plmaker. Package debris may remain!"
+    assert _install_rc255(monkeypatch, "2.1.6", "2.1.7", "2.1.7", out)[-1][0] is False
+    assert _install_rc255(monkeypatch, "2.1.6", "2.1.7", "2.1.6", "Collected errors")[-1][0] is False
+
+
+def test_files_version_reads_plugin_init(tmp_path):
+    (tmp_path / "__init__.py").write_text('# x\n__version__ = "2.1.7"\n', encoding="utf-8")
+    assert updater.files_version(str(tmp_path)) == "2.1.7"
+    assert updater.files_version(str(tmp_path / "brak")) == ""
+
+
+def test_installed_version_reads_opkg_info(monkeypatch, tmp_path):
+    d = tmp_path / "var" / "lib" / "opkg" / "info"
+    d.mkdir(parents=True)
+    (d / (updater.PACKAGE + ".control")).write_text("Package: x\nVersion: 2.1.6\n", encoding="utf-8")
+    monkeypatch.setattr(updater.compat, "path", lambda p: str(tmp_path) + p)
+    assert updater.installed_version() == "2.1.6"
+
+
+# ---------------------------------------------------------------- run_console bez Components.Console
+
+class _FakeContainer(object):
+    instances = []
+
+    def __init__(self):
+        self.dataAvail = []
+        self.appClosed = []
+        self.rc = 0
+        _FakeContainer.instances.append(__import__("weakref").ref(self))
+
+    def execute(self, cmd):
+        self.cmd = cmd
+        return self.rc
+
+
+def _no_console(monkeypatch, rc=0):
+    import types
+    fake = types.ModuleType("enigma")
+
+    class C(_FakeContainer):
+        def __init__(self):
+            _FakeContainer.__init__(self)
+            self.rc = rc
+    fake.eConsoleAppContainer = C
+    monkeypatch.setitem(sys.modules, "Components.Console", None)      # import -> ImportError
+    monkeypatch.setitem(sys.modules, "enigma", fake)
+    monkeypatch.setattr(compat, "is_shutting_down", lambda: False)
+    _FakeContainer.instances[:] = []
+
+
+def test_run_console_keeps_container_until_closed(monkeypatch):
+    # ~eConsoleAppContainer w Enigmie zabija proces - wynik run_console jest odrzucany przez wolajacego
+    import gc
+    _no_console(monkeypatch)
+    out = []
+    updater.run_console("opkg install x", lambda rc, txt: out.append((rc, txt)))
+    gc.collect()
+    cont = _FakeContainer.instances[0]()
+    assert cont is not None and cont in updater._consoles
+    for cb in list(cont.dataAvail):
+        cb(b"ok")
+    for cb in list(cont.appClosed):
+        cb(0)
+    assert out == [(0, "ok")]
+    assert cont not in updater._consoles
+
+
+def test_run_console_execute_failure_reports_done(monkeypatch):
+    _no_console(monkeypatch, rc=-1)
+    out = []
+    updater.run_console("opkg install x", lambda rc, txt: out.append(rc))
+    assert out == [1]
+    assert updater._consoles == []

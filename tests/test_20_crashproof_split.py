@@ -419,6 +419,41 @@ def test_refresh_library_one_request_per_kind(e2root, xtream_source, secrets):
     assert http.count() == n
 
 
+def test_refresh_library_reports_catalog_progress(e2root, xtream_source, secrets):
+    """Caly katalog to dziesiatki MB: na ekranie licznik MB i wczytanych pozycji, potem stare callbacki."""
+    pdata.reset_store()
+
+    class Http(FakeHttp):
+        on_bytes = on_items = None
+
+        def get_json(self, url, max_bytes=64 * 1024 * 1024):
+            if self.on_items is not None and re.search(r"action=get_vod_streams$", url):
+                self.on_bytes(2 * 1048576)
+                self.on_items(2000)
+            return FakeHttp.get_json(self, url, max_bytes)
+
+    http = Http()
+    client = pdata.PlayerClient(xtream_source, http=http, options=Options.defaults())
+    got = []
+    client.refresh_library(kinds=("vod",), progress=lambda kind, done, total, text: got.append(text))
+    assert "Cały katalog filmów – pobrano 2.0 MB" in got
+    assert "Cały katalog filmów – wczytano 2000 pozycji" in got
+    assert http.on_bytes is None and http.on_items is None
+
+
+def test_progress_window_has_text_from_first_frame(gui, monkeypatch):
+    """Slaby dekoder: okno aktualizacji stalo puste - tekst ma byc od pierwszej klatki, przed postepem z watku."""
+    ui = importlib.import_module("PLMaker.ui")
+    w = worker.get_worker()
+    monkeypatch.setattr(w, "start", lambda req, on_progress, on_done: None)
+    req = worker.UpdateRequest(mode="manual", options=Options.defaults(), source=XTREAM,
+                               scope=worker.SCOPE_CHANNELS)
+    scr = gui.session.open(ui.PLMakerProgress, req)
+    gui.session.run_timers()
+    assert scr["stage"].text == "Przygotowanie..."
+    assert scr["text"].text == ui.PROGRESS_START_TEXT and scr["text"].text.strip()
+
+
 def test_run_media_saves_own_state_and_summary(e2root, monkeypatch):
     from PLMaker import settings
     monkeypatch.setattr(pdata.PlayerClient, "refresh_library",
@@ -440,6 +475,24 @@ def test_run_media_without_xtream_or_bouquets_explains(e2root):
                                source=SourceConfig(link="http://example.invalid/lista.m3u"), scope=worker.SCOPE_MEDIA)
     res = worker.run_media(req, None, threading.Event())
     assert not res.ok and "panelu Xtream" in res.error
+
+
+def test_auto_media_m3u_without_bouquets_is_not_error_nor_popup(e2root, monkeypatch):
+    import json
+    req = worker.UpdateRequest(mode="auto", options=Options.defaults(),
+                               source=SourceConfig(link="http://example.invalid/lista.m3u"), scope=worker.SCOPE_MEDIA)
+    res = worker.run_media(req, None, threading.Event())
+    assert res.ok and not res.error
+    with open(compat.path(worker.STATE_PATH), encoding="utf-8") as f:
+        rec = json.load(f)[worker.MEDIA_STATE_KEY]
+    assert rec["ok"] is True
+    o = Options.defaults()
+    assert scheduler.media_update_due(rec["last_run"] + 3601, o, rec["last_run"], rec["ok"]) is False
+    popups = []
+    monkeypatch.setattr(compat, "add_popup", lambda *a, **k: popups.append(a))
+    bridge = worker.GuiBridge("auto", o, True, None, None, use_timer=False, scope=worker.SCOPE_MEDIA)
+    bridge._finish(res)
+    assert popups == []                                                  # nic nie zrobiono - bez popupu
 
 
 # ====================================================================== harmonogram filmow i seriali
@@ -479,6 +532,17 @@ def test_background_refresh_follows_media_schedule(gui, monkeypatch):
     assert bg.refresh_player_cache() is False                            # juz trwa
     bg._media_done(BuildResult(ok=True))
     assert bg.media_running is False
+
+
+def test_background_refresh_skips_m3u_without_media_bouquets(gui, monkeypatch):
+    from PLMaker import plugin, settings
+    started = []
+    w = worker.get_worker()
+    monkeypatch.setattr(w, "start_media", lambda req, p, done: started.append(req))
+    monkeypatch.setattr(w, "is_running", lambda: False)
+    settings.save_source(SourceConfig(link="http://example.invalid/lista.m3u"))
+    settings.save_state({worker.MEDIA_STATE_KEY: {"last_run": 1, "ok": False}})
+    assert plugin._Background().refresh_player_cache() is False and started == []
 
 
 # ====================================================================== ustawienia i migracja
@@ -523,6 +587,33 @@ def test_migrate_200_old_cache_hours(e2cfg):
     e2cfg({"config_version": "2", "player_cache_h": "6"})
     settings.init_config()
     assert settings.section().media_auto.value == "12"
+
+
+def test_migrate_200_daily_survives_restart(e2cfg, fake_enigma):
+    # "codziennie" = domyslne -> wiersz media_auto znika; stary player_cache_h nie moze znow wymusic "co 12 h"
+    from PLMaker import settings
+    cfg = fake_enigma.config_module
+    e2cfg({"config_version": "2", "player_cache_h": "6"})
+    settings.init_config()
+    sect = settings.section()
+    assert sect.media_auto.value == "12"
+    assert sect.player_cache_h.saved_value is None
+    sect.media_auto.value = "daily"
+    settings.save_config(keys=["media_auto"])
+    assert sect.media_auto.saved_value is None
+    # restart: /etc/enigma2/settings tylko z wartosciami zapisanymi jawnie
+    saved = dict((k, el.saved_value) for k, el in sect.content.items.items()
+                 if getattr(el, "saved_value", None) is not None)
+    assert "player_cache_h" not in saved and "media_auto" not in saved
+    cfg.stored_values.clear()
+    with open(compat.path("/etc/enigma2/settings"), "w", encoding="utf-8", newline="\n") as f:
+        for key, val in sorted(saved.items()):
+            cfg.stored_values["config.plugins.plmaker.%s" % key] = val
+            f.write("config.plugins.plmaker.%s=%s\n" % (key, val))
+    del cfg.config.plugins.content.items["plmaker"]
+    object.__delattr__(cfg.config.plugins, "plmaker")
+    settings.init_config()
+    assert settings.section().media_auto.value == "daily"
 
 
 def test_migrate_200_default_install(e2cfg):

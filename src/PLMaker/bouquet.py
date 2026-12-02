@@ -1149,10 +1149,11 @@ def _new_backup_dir(tag: str) -> str:
     return target                                # tworzy go dopiero _publish_part (kopia kompletna)
 
 
-def delete_bouquets(files: Sequence[str], backup_tag: str = "wszystkie") -> str:
+def delete_bouquets(files: Sequence[str], backup_tag: str = "wszystkie", reload: bool = True) -> str:
     """Usuwa podane bukiety (UX_SPEC §13a): kopia bouquets.tv/.radio i usuwanych plikow do
     /etc/enigma2/plmaker/backup/<czas>-<tag>/, usuniecie linii z indeksow i plikow, reloadBouquets()
     (bez restartu GUI). lamedb nigdy nie jest ruszany. Zwraca katalog kopii (przywracanie: restore_backup).
+    reload=False: bez reloadBouquets() - wolajacy z watku tla przeladowuje sam w watku GUI (reload_enigma).
     ValueError, gdy ktorykolwiek plik jest spoza /etc/enigma2 / ma '..' - wtedy nic nie zmienia."""
     names: List[str] = []
     for f in files or []:
@@ -1197,7 +1198,8 @@ def delete_bouquets(files: Sequence[str], backup_tag: str = "wszystkie") -> str:
         if _remove(_etc(n)):
             removed += 1
     LOG.info("Usunieto bukiety: %d plikow (%d w indeksach), kopia %s", removed, len(names), os.path.basename(target))
-    reload_enigma()
+    if reload:
+        reload_enigma()
     return target
 
 

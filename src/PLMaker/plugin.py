@@ -52,7 +52,8 @@ def _on_shutdown():
     if _shutdown_done:
         return
     _shutdown_done = True
-    for name, fn in (("watchdog", _stop_watchdog), ("zadania w tle", _background.stop),
+    for name, fn in (("pobieranie", _stop_downloads),
+                     ("watchdog", _stop_watchdog), ("zadania w tle", _background.stop),
                      ("harmonogram", _stop_scheduler), ("zlecenia plmaker", _stop_remote),
                      ("kanal startowy", _stop_startup),
                      ("worker", _stop_worker),
@@ -62,6 +63,20 @@ def _on_shutdown():
         except Exception as exc:  # noqa: BLE001 - zamykanie nie moze sie wywrocic na jednym elemencie
             _log.debug("Zamykanie (%s): %s", name, log.mask(str(exc)))
     _log.info("Zamykanie Enigmy - zatrzymano PLMaker (watchdog, harmonogram, zadania w tle)")
+
+
+def _stop_downloads():
+    """Pobieranie VOD (watek z puli reaktora) blokowaloby join puli w fazie 'during' az do konca pliku - przy
+    restarcie i glebokim czuwaniu czarny ekran na kilkadziesiat minut. Anulujemy (plik .part zostaje do
+    wznowienia). Bez importu: modul bywa zaladowany przez rejestrator bez managera."""
+    import sys
+    m = sys.modules.get(__package__ + ".downloads")
+    mgr = getattr(m, "_manager", None) if m is not None else None
+    if mgr is None:
+        return
+    for j in mgr.snapshot():
+        if j.status in (m.QUEUED, m.RUNNING):
+            mgr.cancel(j)
 
 
 def _stop_watchdog():
@@ -159,6 +174,7 @@ class _Background(object):
 
     CHECK_MS = 10 * 60 * 1000
     FIRST_MS = 3 * 60 * 1000
+    RETRY_MS = 60 * 1000
 
     def __init__(self):
         self.timer = None
@@ -181,7 +197,11 @@ class _Background(object):
                 pass
 
     def tick(self):
-        if getattr(self, "stopped", False) or compat.is_shutting_down():
+        if getattr(self, "stopped", False):
+            return
+        if compat.is_shutting_down():
+            if not compat.shutdown_final() and self.timer is not None:
+                self.timer.start(self.RETRY_MS, True)   # pytanie o restart ('Nie'): sprobujemy za chwile
             return                              # zamykanie Enigmy: bez sieci, watkow i nowego terminu
         try:
             self.check_expiry()
@@ -229,6 +249,12 @@ class _Background(object):
         source = settings.load_source()
         if not (source.link or "").strip():
             return False
+        try:
+            from . import player
+            if not player.is_available(source) and not worker.media_bouquets_wanted(opts):
+                return False                    # M3U bez bukietow filmow - nie ma czego odswiezac
+        except Exception as exc:  # noqa: BLE001 - w razie watpliwosci zachowanie jak dotad
+            _log.debug("Filmy i seriale - sprawdzenie zrodla: %s", exc.__class__.__name__)
         w = worker.get_worker()
         if w.is_running():
             return False                        # kanaly albo cos innego - sprobujemy przy nastepnym tyknieciu

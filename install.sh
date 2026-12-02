@@ -5,6 +5,7 @@
 # Użycie (na dekoderze, jako root):
 #   wget -qO- https://raw.githubusercontent.com/grabowski98/PLMaker/main/install.sh | sh
 #   ... | sh -s -- -y            bez pytań (domyślne odpowiedzi, na końcu restart dekodera)
+#   ... | sh -s -- -y --no-reboot   bez pytań i bez restartu (też PLMAKER_NO_REBOOT=1)
 #   ... | sh -s -- --dry-run     tylko sprawdzenie, nic nie zmienia
 #   ... | sh -s -- --uninstall   usuwa wtyczkę, zostawia dane i bukiety
 #   PLMAKER_IPK=/tmp/plik.ipk sh install.sh    instalacja z lokalnego pliku (offline)
@@ -12,7 +13,8 @@
 #
 # Zasady: POSIX sh / busybox ash. Nigdy "opkg upgrade" całego systemu, nigdy usuwanie innych pakietów,
 # nigdy zmiany w lamedb/bukietach/ustawieniach (są tylko kopiowane do kopii zapasowej), nigdy restart
-# samego GUI (zawiesza część dekoderów) - tylko pełny "reboot". Cały skrypt siedzi w funkcji main,
+# samego GUI (zawiesza część dekoderów) - tylko pełny "reboot". Bez terminala (ssh bez -t) i bez -y:
+# odpowiedzi domyślne, bez restartu. Cały skrypt siedzi w funkcji main,
 # wywołanej w ostatniej linii: przy "wget | sh" powłoka wczytuje całość, zanim cokolwiek wykona.
 
 set -u
@@ -36,6 +38,10 @@ MAX_IPK_BYTES=10485760
 REQUIRED_PKGS="python3-core python3-json python3-xml python3-twisted-web python3-requests enigma2-plugin-extensions-epgimport"
 
 ASSUME_YES=0
+NO_REBOOT=0
+case ${PLMAKER_NO_REBOOT:-} in
+	1|[TtYy]*) NO_REBOOT=1 ;;
+esac
 TESTOWA=0
 DRY_RUN=0
 MODE=install
@@ -101,6 +107,7 @@ have_tty() {
 }
 
 # ask "Pytanie [T/n]" T|N -> 0 = tak. Odpowiedź z /dev/tty (stdin to rura z wget).
+# Bez terminala (ssh bez -t) - odpowiedź domyślna; restartu wtedy nie ma (reboot_prompt).
 ask() {
 	q=$1
 	def=$2
@@ -110,7 +117,9 @@ ask() {
 		return
 	fi
 	if ! have_tty; then
-		die "Nie mogę zadać pytania (brak terminala). Uruchom z opcją -y:  ... | sh -s -- -y"
+		say "$q -> $def (brak terminala, odpowiedź domyślna)"
+		[ "$def" = T ]
+		return
 	fi
 	while :; do
 		printf '%s ' "$q"
@@ -134,10 +143,14 @@ PLMaker - instalator
 
 Opcje (przy "| sh" podawaj je po "sh -s --"):
   -y, --yes       bez pytań: domyślne odpowiedzi, na końcu restart dekodera
+  --no-reboot     bez restartu na końcu (też PLMAKER_NO_REBOOT=1); PLMaker zadziała
+                  po pełnym restarcie dekodera
   --dry-run       tylko sprawdzenie dekodera i wydania, nic nie zmienia
   --testowa       najnowsza wersja razem z testowymi (pre-release), do sprawdzania nowych funkcji
   --uninstall     usuwa wtyczkę PLMaker (ustawienia, bukiety i picony zostają)
   -h, --help      ta pomoc
+
+Bez terminala (ssh bez -t) i bez -y: odpowiedzi domyślne, bez restartu dekodera.
 
 Link od dostawcy: instalator na końcu pyta o link (wpisywanie niewidoczne, Enter = pomiń).
 Bez pytania:  PLMAKER_LINK='http://...' sh install.sh -y   (dla http://host:port także
@@ -168,7 +181,8 @@ fetch() {
 	f_url=$1
 	f_out=$2
 	printf '$ fetch %s\n' "$f_url" >>"$LOG" 2>/dev/null
-	rm -f "$f_out" 2>/dev/null
+	# nigdy rm na /dev/null - root skasowalby urzadzenie, a curl/wget zrobilby z niego zwykly plik
+	[ "$f_out" = /dev/null ] || rm -f "$f_out" 2>/dev/null
 	if command -v curl >/dev/null 2>&1; then
 		curl -fsSL --connect-timeout 20 --max-time 300 -A "$UA" -o "$f_out" "$f_url" >>"$LOG" 2>&1 </dev/null && return 0
 	fi
@@ -335,7 +349,8 @@ prechecks() {
 
 	if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
 		bad "Brak programu wget i curl - nie mam czym pobrać pakietu."
-	elif fetch "https://github.com/robots.txt" /dev/null; then
+	elif fetch "https://github.com/robots.txt" "$TMPD/robots.txt"; then
+		rm -f "$TMPD/robots.txt" 2>/dev/null
 		ok "Internet działa, GitHub odpowiada."
 	elif [ -n "${PLMAKER_IPK:-}" ]; then
 		warn "GitHub nie odpowiada - instaluję z lokalnego pliku, więc nie jest potrzebny."
@@ -540,7 +555,7 @@ install_dep() {
 		return 0
 	fi
 	info "Instaluję $1 ..."
-	if run opkg install "$1"; then
+	if run opkg install --no-install-recommends "$1"; then
 		ok "Zainstalowano $1."
 	else
 		warn "Nie udało się zainstalować $1 (szczegóły w $LOG) - próbuję dalej."
@@ -594,6 +609,19 @@ backup() {
 	fi
 }
 
+# pkg_is WERSJA -> 0, gdy opkg ma PLMaker w tej wersji i pliki wtyczki też ją mają
+pkg_is() {
+	[ -n "$1" ] || return 1
+	[ "$(version_of "$PLUGIN_DIR")" = "$1" ] || return 1
+	[ "$(pkg_ver)" = "$1" ]
+}
+
+# pkg_ver -> wersja PLMaker w bazie opkg ('' gdy brak)
+pkg_ver() {
+	opkg list-installed 2>/dev/null </dev/null |
+		awk -v p="$PKG" '$1 == p && $2 == "-" {print $3; exit}'
+}
+
 clean_pyc() {
 	[ -d "$1" ] || return 0
 	rm -rf "$1/__pycache__" 2>/dev/null
@@ -612,17 +640,28 @@ install_ipk() {
 	clean_pyc "$PLUGIN_DIR"
 	info "Usunąłem stare pliki .pyc (żeby dekoder nie wczytał starej wersji)."
 	out="$TMPD/opkg-install.txt"
+	o_pre=$(pkg_ver)
 	printf '$ opkg install --force-reinstall --force-downgrade %s\n' "$IPK" >>"$LOG"
-	if opkg install --force-reinstall --force-downgrade "$IPK" >"$out" 2>&1 </dev/null; then
+	if opkg install --force-reinstall --force-downgrade --no-install-recommends "$IPK" >"$out" 2>&1 </dev/null; then
 		cat "$out" >>"$LOG"
 	else
+		o_rc=$?
 		cat "$out" >>"$LOG"
-		say ""
-		say "  [BŁĄD]   opkg nie zainstalował pakietu. Ostatnie komunikaty:"
-		tail -n 20 "$out" | sed 's/^/           /'
-		say ""
-		restore_hint
-		die "Instalacja PLMaker się nie powiodła."
+		# Ta sama wersja przed instalacja (np. zajeta blokada opkg) albo slady nieudanego rozpakowania PLMakera
+		# (pelny flash: .control nowej wersji jest juz zapisany, pliki nie) - to zawsze porazka.
+		if [ "$o_pre" != "$IPK_VER" ] && pkg_is "$IPK_VER" &&
+			! grep -qiE 'failed to extract|package debris|half-installed|reinstreq|could not lock' "$out"; then
+			# opkg zglosil blad przy cudzym pakiecie obrazu (np. kod 255), a PLMaker jest juz w nowej wersji
+			warn "opkg zakończył się kodem $o_rc (problem z innym pakietem obrazu),"
+			say "           ale PLMaker $IPK_VER jest zainstalowany. Szczegóły w $LOG"
+		else
+			say ""
+			say "  [BŁĄD]   opkg nie zainstalował pakietu. Ostatnie komunikaty:"
+			tail -n 20 "$out" | sed 's/^/           /'
+			say ""
+			restore_hint
+			die "Instalacja PLMaker się nie powiodła."
+		fi
 	fi
 	clean_pyc "$PLUGIN_DIR"
 
@@ -828,18 +867,34 @@ finish() {
 	[ -z "$BACKUP_FILE" ] || say "Kopia ustawień sprzed instalacji: $BACKUP_FILE"
 	say "Log instalacji: $LOG"
 	say ""
-	reboot_prompt
+	reboot_prompt "PLMaker zadziała po pełnym restarcie dekodera"
 }
 
+reboot_warning() {
+	warn "Na Zgemma H11S restart potrafi zawisnąć na czarnym ekranie."
+	say "           Jeśli trwa ponad 2 minuty, odłącz zasilanie na 10 s i włącz dekoder."
+}
+
+# reboot_prompt "Co bez restartu" - pełny restart tylko z terminalem albo z -y, nigdy przy --no-reboot
 reboot_prompt() {
-	if ask "Uruchomić ponownie dekoder teraz? [T/n]" T; then
-		say "Restartuję dekoder ... (połączenie z konsolą zostanie zerwane)"
-		cleanup
-		sync
-		reboot
-		exit 0
+	if [ "$NO_REBOOT" = 1 ]; then
+		info "Nie restartuję dekodera (opcja --no-reboot)."
+	elif [ "$ASSUME_YES" != 1 ] && ! have_tty; then
+		info "Nie restartuję dekodera sam (brak terminala, bez opcji -y)."
+	else
+		reboot_warning
+		if ask "Uruchomić ponownie dekoder teraz? [T/n]" T; then
+			say "Restartuję dekoder ... (połączenie z konsolą zostanie zerwane)"
+			cleanup
+			sync
+			reboot
+			exit 0
+		fi
+		say "Dobrze. $1 (w konsoli: reboot)."
+		return 0
 	fi
-	say "Dobrze. Pamiętaj o pełnym restarcie dekodera przed użyciem (w konsoli: reboot)."
+	say "$1 (w konsoli: reboot)."
+	reboot_warning
 }
 
 uninstall() {
@@ -880,7 +935,7 @@ uninstall() {
 	fi
 	ok "PLMaker usunięty. Ustawienia zostały w $DATA_DIR."
 	say ""
-	reboot_prompt
+	reboot_prompt "Wtyczka zniknie z menu po pełnym restarcie dekodera"
 }
 
 # ------------------------------------------------------------------ main
@@ -889,6 +944,7 @@ main() {
 	while [ $# -gt 0 ]; do
 		case $1 in
 			-y|--yes) ASSUME_YES=1 ;;
+			--no-reboot) NO_REBOOT=1 ;;
 			-n|--dry-run) DRY_RUN=1 ;;
 			--uninstall) MODE=uninstall ;;
 			--testowa|--beta) TESTOWA=1 ;;
@@ -902,7 +958,8 @@ main() {
 	: >"$LOG" 2>/dev/null && chmod 600 "$LOG" 2>/dev/null
 	{
 		printf 'PLMaker install.sh - %s\n' "$(date 2>/dev/null)"
-		printf 'tryb=%s dry_run=%s yes=%s lokalny_ipk=%s\n' "$MODE" "$DRY_RUN" "$ASSUME_YES" "${PLMAKER_IPK:+tak}"
+		printf 'tryb=%s dry_run=%s yes=%s no_reboot=%s lokalny_ipk=%s\n' "$MODE" "$DRY_RUN" "$ASSUME_YES" \
+			"$NO_REBOOT" "${PLMAKER_IPK:+tak}"
 	} >>"$LOG" 2>/dev/null
 
 	trap cleanup EXIT

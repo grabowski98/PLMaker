@@ -319,6 +319,7 @@ class Recorder(object):
         self._cancels = {}          # id -> threading.Event
         self._warned = set()
         self._warned_disk = set()
+        self._warned_relay = set()
         self.timer = None
         self.stopped = False
         self.records = []           # type: List[dict]
@@ -336,8 +337,9 @@ class Recorder(object):
         with self._lock:
             self.records = [r for r in recs if isinstance(r, dict) and r.get("id")] if isinstance(recs, list) else []
             for r in self.records:
-                if r.get("status") == RECORDING:        # Enigma padla w trakcie - dokonczymy, jesli okno trwa
-                    r["status"] = INTERRUPTED
+                if r.get("status") == RECORDING and r.get("backend") != "native":
+                    r["status"] = INTERRUPTED       # Enigma padla w trakcie - dokonczymy, jesli okno trwa
+                    # (timer Enigmy - backend "native" - Enigma wznawia sama; stan wezmie _sync_native)
 
     def save(self) -> bool:
         with self._lock:
@@ -494,8 +496,8 @@ class Recorder(object):
             self.tick()
         except Exception as exc:  # noqa: BLE001 - wyjatek w eTimer = BSOD
             _log.error("Nagrywanie: %s", log.mask(str(exc)))
-        if not self.stopped and self.timer is not None and not compat.is_shutting_down():
-            self.timer.start(TICK_MS, True)
+        if not self.stopped and self.timer is not None and not compat.shutdown_final():
+            self.timer.start(TICK_MS, True)        # samo pytanie o restart ('Nie') nie zatrzymuje petli
 
     def stop(self) -> None:
         """Zamykanie Enigmy / wylaczenie: przerywa zapis (stan 'przerwane' - po starcie dokonczy, jesli
@@ -545,7 +547,7 @@ class Recorder(object):
     def _sync_native(self, r: dict, now: int) -> bool:
         """B3: stan wpisu = stan timera Enigmy; nieudany timer -> przejscie na zapis PLMaker (gdy okno trwa)."""
         st = r.get("status")
-        if st not in (SCHEDULED, RECORDING):
+        if st not in (SCHEDULED, RECORDING, INTERRUPTED):   # INTERRUPTED: wpisy zapisane tak przez starsze wersje
             return False
         state = None
         if self.native is not None:
@@ -608,13 +610,21 @@ class Recorder(object):
             rec["error"] = "Brak danych dostawcy."
             _log.warning("Nagrywanie: brak adresu: %s", log.mask(str(exc)))
             return
+        own = self.downloader or (lambda u, p, s, c: stream_download(u, p, s, c, self.options, self.clock))
+        down = self._relay_tee(rec, url, maxc, own)
+        if down is None and maxc == 1 and self._relay_running():
+            # konto z 1 polaczeniem, przekaznik zajety (inny kanal / film po "Tak"): wlasne polaczenie zrywaloby
+            # obraz i nagranie co kilkanascie sekund - czekamy na nastepny takt
+            if rec["id"] not in self._warned_relay:
+                self._warned_relay.add(rec["id"])
+                _log.info("Nagrywanie: przekaznik zajety (konto z 1 polaczeniem) - czekam")
+            return
         cancel = threading.Event()
         self._cancels[rec["id"]] = cancel
         rec["status"] = RECORDING
         _write_meta(rec, 0)
         _log.info("Nagrywanie start: kanal %d do %s", rec["sid"], _hm(rec["end"]))
-        own = self.downloader or (lambda u, p, s, c: stream_download(u, p, s, c, self.options, self.clock))
-        down = self._relay_tee(rec, url, maxc, own) or own
+        down = down or own
         compat.run_in_thread(down, url, rec["file"], rec["end"], cancel,
                              on_done=lambda n, r=rec: self._finished(r, n, None),
                              on_error=lambda e, r=rec: self._finished(r, 0, e))
@@ -622,9 +632,13 @@ class Recorder(object):
     def _relay_tee(self, rec: dict, url: str, maxc, own) -> Optional[Callable]:
         """B13: dziala przekaznik i (gra przez niego nagrywany kanal albo nic) -> zapis z jego pierscienia, bez
         drugiego polaczenia do dostawcy (konto z 1 polaczeniem zrywalo strumien co ~15 s). Inaczej None."""
+        # konto z 1 polaczeniem: sesja innego kanalu bez odtwarzacza (za chwile zamykana) nie zmusza do wlasnego
+        # polaczenia. Przy kilku polaczeniach nie - nie ma bramki "playing", przejelibysmy sesje ogladanego
+        # kanalu w przerwie na ponowne polaczenie odtwarzacza.
+        take_idle = maxc == 1
         try:
             r = self.relay_getter()
-            token = r.tee_token(rec["sid"], url) if r is not None else None
+            token = r.tee_token(rec["sid"], url, take_idle=take_idle) if r is not None else None
         except Exception as exc:  # noqa: BLE001
             _log.debug("Nagrywanie: przekaznik: %s", log.mask(str(exc)))
             return None
@@ -636,7 +650,15 @@ class Recorder(object):
             def fallback(p, s, c, u=url):
                 return own(u, p, s, c)
         _log.info("Nagrywanie: kanal %d z bufora przekaznika (bez drugiego polaczenia)", rec["sid"])
-        return lambda u, p, s, c: r.tee_download(token, p, s, c, clock=self.clock, fallback=fallback)
+        return lambda u, p, s, c: r.tee_download(token, p, s, c, clock=self.clock, fallback=fallback,
+                                                 take_idle=take_idle)
+
+    def _relay_running(self) -> bool:
+        try:
+            r = self.relay_getter()
+            return bool(r is not None and r.running)
+        except Exception:  # noqa: BLE001
+            return False
 
     def _finished(self, rec: dict, written, exc) -> None:
         self._cancels.pop(rec["id"], None)

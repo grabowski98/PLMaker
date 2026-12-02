@@ -45,7 +45,7 @@ wysłaniem przejrzyj go jeszcze raz (zob. [SECURITY.md](../SECURITY.md)).
 | **Panel WWW** | Strona na telefonie w sieci lokalnej (`http://IP-dekodera:8780`, 6-cyfrowy PIN z ekranu TV). Pokazuje stan, zmienia źródło, uruchamia aktualizację i test. Udostępnia `/api/status?token=…` dla Home Assistant. Może się też pokazać w **OpenWebif → Dodatki → PLMaker** (`http://IP-dekodera/plmaker`, po restarcie dekodera, także przez Twoje proxy HTTPS do OpenWebif); osobny port można wtedy wyłączyć. | Włącz, odczytaj adres i PIN w „Adres i PIN panelu ›”, zaloguj się z telefonu. | Tylko adresy prywatne (LAN). Limit 5 błędnych PIN-ów na adres. Zmiana PIN-u wylogowuje telefony. Bez HTTPS (tylko sieć domowa). |
 | **Powiadomienia** | Telegram (token bota i chat ID) albo webhook Home Assistant: koniec konta za N dni, nieudana aktualizacja, obraz nie wraca. | Wpisz token i chat ID, a w panelu WWW użyj „Wyślij test powiadomień”. | Limit wysyłek, żeby nie zasypać czatu. Bez internetu powiadomienie przepada. |
 | **Aktualizacje przez menedżer pakietów** | Dodaje `/etc/opkg/plmaker-feed.conf` (feed na GitHub Pages). Nowe wersje widać w „Aktualizacja oprogramowania”. | Włącz, potem `opkg update` i `opkg list-upgradable`. | Feed musi najpierw opublikować opiekun projektu (zob. [feed.md](feed.md)). Do feedu trafiają tylko wydania stabilne. |
-| **Test prędkości serwera** | W „Status konta” pozycja „Test prędkości serwera”: 10 s obrazu bieżącego kanału albo filmu z „Kontynuuj”. Wynik w Mbit/s porównany z potrzebami: SD 2,5, HD 5, Full HD 8, 4K 25 Mbit/s. Opcjonalnie podpowiedź o VPN (np. na routerze), gdy serwer nie wystarcza na Full HD. | Włącz, otwórz Status konta i wybierz test. Oglądany kanał IPTV zatrzyma się na 10 s i wróci sam. | Mierzy jeden strumień w danej chwili, a wynik zależy też od Twojego łącza. Kanał oglądany przez przekaźnik (127.0.0.1) nie jest testowany. |
+| **Test prędkości serwera** | W „Status konta” pozycja „Test prędkości serwera”: 10 s filmu z „Kontynuuj” (kanału na żywo nie – serwer wysyła go tylko w tempie obrazu). Wynik w Mbit/s porównany z potrzebami: SD 2,5, HD 5, Full HD 8, 4K 25 Mbit/s. Opcjonalnie podpowiedź o VPN (np. na routerze), gdy serwer nie wystarcza na Full HD. | Włącz, otwórz Status konta i wybierz test. Oglądany kanał IPTV zatrzyma się na 10 s i wróci sam. | Mierzy jeden strumień w danej chwili, a wynik zależy też od Twojego łącza. Kanał oglądany przez przekaźnik: przekaźnik od razu zwalnia połączenie na czas testu. |
 
 ## Instalator i polecenie `plmaker`
 
@@ -65,6 +65,7 @@ Pakiet instaluje też polecenie `plmaker` w konsoli dekodera:
 | `plmaker link` | wklejasz link od dostawcy (niewidoczny), zapis jak w kreatorze; potem „Zaktualizować kanały teraz? [T/n]” |
 | `plmaker update` | aktualizuje kanały w działającej Enigmie (postęp i wynik na ekranie TV) |
 | `plmaker update media` | aktualizuje filmy i seriale |
+| `plmaker epg` | pobiera teraz program TV (EPGImport) w działającej Enigmie |
 | `plmaker status` | wersja, ostatnia aktualizacja, liczba kanałów, ważność konta (bez sieci i bez danych logowania) |
 | `plmaker help` | pomoc |
 

@@ -776,7 +776,7 @@ DESCRIPTIONS = {
     "subs_username": "Z kontem OpenSubtitles dzienny limit pobrań jest większy.",
     "subs_password": "Trzymane w chronionym pliku, nie trafia do logu.",
     "hdr_exp_diag": "Sprawdzenie, czy serwer dostawcy starczy na Full HD i 4K.",
-    "speedtest_enabled": "Status konta → „Test prędkości serwera”: 10 s obrazu, wynik w Mbit/s dla SD, HD, FHD i 4K.",
+    "speedtest_enabled": "Status konta → „Test prędkości serwera”: 10 s filmu z „Kontynuuj oglądanie”, wynik w Mbit/s dla SD, HD, FHD i 4K.",
     "speedtest_vpn_hint": "Gdy serwer nie starcza na Full HD: podpowiedź, że operator może spowalniać IPTV (VPN).",
     "hdr_exp_feed": "Instalacja nowych wersji jak innych pakietów.",
     "feed_enabled": "Dodaje źródło pakietów PLMaker. Nowe wersje pojawią się w menedżerze pakietów dekodera.",
@@ -1006,8 +1006,8 @@ PAGES = {
         ("hdr_exp_diag", "hdr", "", ""),
         ("speedtest_enabled", "cfg", "", ""),
         ("speedtest_vpn_hint", "cfg", "", "speedtest_enabled"),
-        ("hdr_exp_feed", "hdr", "", ""),
-        ("feed_enabled", "cfg", "", ""),
+        ("hdr_exp_feed", "hdr", "", "feed_published"),
+        ("feed_enabled", "cfg", "", "feed_published"),
     ],
 }
 
@@ -1135,7 +1135,8 @@ QUALITY_SUFFIX_LOCKED = "Tak (wymagane przy wszystkich wersjach)"
 NO_LINK_SUMMARY = "brak linku"
 ACCOUNT_NOT_CHECKED = "nie sprawdzano"
 EPG_COVERAGE_NOT_CHECKED = "jeszcze nie sprawdzano"
-EPG_COVERAGE_FMT = "Program dla %(matched)d z %(total)d kanałów (%(pct)d%%). INFO – lista kanałów bez programu."
+EPG_COVERAGE_FMT = ("Program dla %(matched)d z %(checked)d kanałów (%(pct)d%%)%(extra)s. "
+                    "INFO – lista kanałów bez programu.")
 LAYOUT_CHANGE_QUESTION = (
     "Zmiana układu usunie obecne bukiety kanałów %s i utworzy nowe (przed zapisem powstanie kopia). Ulubione "
     "Enigmy z kanałami %s będą działać dalej. Kontynuować?" % (PRODUCT_NAME, PRODUCT_NAME))
@@ -1188,6 +1189,9 @@ def _eval_term(term: str, get: Callable[[str], object]) -> bool:
     term = term.strip()
     if not term:
         return True
+    if term == "feed_published":          # feed opkg ukryty, dopoki nie ma go na GitHub Pages
+        from . import feed
+        return bool(feed.FEED_PUBLISHED)
     if "!=" in term:
         k, v = term.split("!=", 1)
         return str(get(k.strip())) != v.strip()
@@ -1615,6 +1619,9 @@ def _register(src: SourceConfig) -> None:
     for v in (src.username, src.password):
         if v and len(v) >= 2:
             log.register_secret(v)
+    # login/haslo w sciezce linku (http://host/USER/PASS, /playlist/USER/PASS/m3u_plus)
+    for v in log.link_path_credentials(src.link):
+        log.register_secret(v)
 
 
 def load_source() -> SourceConfig:
@@ -1644,18 +1651,34 @@ def load_source() -> SourceConfig:
 
 def _reset_provider_selection_if_host_changed(src: SourceConfig) -> None:
     """Inny serwer (albo usuniety link) = inny dostawca: kategorie starego nie moga zostac na liscie jako
-    "brak u dostawcy". Czyscimy wybor kategorii live/VOD/seriali - nastepne pobranie zaznaczy je od nowa."""
+    "brak u dostawcy". Czyscimy wybor kategorii live/VOD/seriali bez odcisku serwera (zapis sprzed 2.1.7) -
+    nastepne pobranie zaznaczy je od nowa. Grupy z odciskiem rozstrzyga reconcile (provider + _same_list):
+    inny dostawca = wybor od nowa, ta sama lista pod inna domena = wybor zostaje."""
     try:
         old = load_source()
         old_host = host_from_link(old.link)
         if not old_host or old_host == host_from_link(src.link):
             return
+        state = load_state()
+        stats = state.get("stats")
+        if (isinstance(stats, dict) and "live_in" in stats) or "stats_provider" in state:
+            # liczba kanalow starego dostawcy nie moze blokowac aktualizacji nowego ("obcieta lista")
+            if isinstance(stats, dict):
+                stats.pop("live_in", None)
+            state.pop("stats_provider", None)
+            save_state(state)
         from . import selection as selmod
         from .model import SelGroup
         if not selmod.exists():
             return
         sel = selmod.load()
-        sel.live, sel.vod, sel.series = SelGroup(), SelGroup(), SelGroup()
+        cleared = False
+        for kind in ("live", "vod", "series"):
+            if not selmod._PROVIDER_RE.match(getattr(sel, kind).provider or ""):
+                setattr(sel, kind, SelGroup())
+                cleared = True
+        if not cleared:
+            return
         selmod.save(sel)
         _log.info("Zmiana serwera dostawcy - wybor kategorii wyczyszczony")
     except Exception as exc:  # noqa: BLE001 - zapis linku nie moze sie przez to nie udac
@@ -1685,9 +1708,22 @@ def host_from_link(link: str) -> str:
         host = (parts.hostname or "").lower()
         if not host:
             return ""
-        return "%s:%d" % (host, parts.port) if parts.port else host
+        port = parts.port
+        if (parts.scheme.lower(), port) in (("http", 80), ("https", 443)):
+            port = None  # jawny port domyslny to ten sam serwer (inaczej inny odcisk i wybor od nowa)
+        return "%s:%d" % (host, port) if port else host
     except ValueError:
         return ""
+
+
+def provider_fingerprint(link: str) -> str:
+    """Skrot serwera dostawcy (sha1 hosta, 12 znakow) do selection.json - bez samego adresu. Link do pliku
+    bez hosta: skrot sciezki. Pusty link: ""."""
+    key = host_from_link(link) or (link or "").strip()
+    if not key:
+        return ""
+    import hashlib
+    return hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:12]
 
 
 def mask_secret(value: str) -> str:
@@ -1851,7 +1887,7 @@ def _old_value(sect, key: str, lines: Dict[str, str]):
 
 
 def _is_upgrade(sect, lines: Dict[str, str]) -> bool:
-    """True gdy to instalacja 1.0.x (jest link, zapisane ustawienia albo stan), False = nowa instalacja."""
+    """True gdy to instalacja 1.0.x (zapisane ustawienia, stan po aktualizacji albo slady 1.0), False = nowa."""
     if any(k != "config_version" for k in lines):
         return True
     for key in ALL_CONFIG_KEYS:
@@ -1865,9 +1901,15 @@ def _is_upgrade(sect, lines: Dict[str, str]) -> bool:
                 return True
         except Exception:
             continue
-    if load_source().link.strip():
+    # Sam link i sam state.json (first_run_autoupdate z install.sh / cli link --first-run) to nowa
+    # instalacja; 1.0 zostawia w stanie slad prawdziwej aktualizacji albo pliki pod stara nazwa.
+    st = load_state() or {}
+    if any(k in st for k in ("last_run", "last_update", "files", "stats")):
         return True
-    return os.path.exists(compat.path(STATE_PATH))
+    try:
+        return migrate_brand.legacy_present()
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _backup_settings(lines: Dict[str, str], sect) -> None:
@@ -2225,7 +2267,8 @@ def migrate_120() -> None:
 
 # ---------------------------------------------------------------------------
 # Migracja 2.0: "Odświeżanie list filmów (godz.)" (player_cache_h) -> osobny harmonogram filmow i seriali.
-# Idempotentna: dziala tylko, gdy media_auto nie jest jeszcze zapisane, a player_cache_h bylo zapisane jawnie.
+# Jednorazowa: dziala, gdy player_cache_h bylo zapisane jawnie; potem czysci stary klucz (inaczej wybor
+# "codziennie" = domyslny, niezapisany, wracalby po restarcie do "co 12 h").
 # ---------------------------------------------------------------------------
 def media_auto_from_cache_hours(hours) -> str:
     """Dawne 'co N godzin' -> nowy wybor: do 12 h - 'co 12 h', dluzej - 'codziennie o godzinie'."""
@@ -2246,15 +2289,18 @@ def migrate_200() -> None:
     if media is None or old is None:
         return
     lines = _read_settings_lines()
-    if _saved_explicitly(sect, "media_auto", lines) or not _saved_explicitly(sect, "player_cache_h", lines):
-        return                      # nowa instalacja / juz zmigrowane: domyslnie codziennie o 03:30
-    media.value = media_auto_from_cache_hours(old.value)
-    _save_elements(sect, ["media_auto"])
+    if not _saved_explicitly(sect, "player_cache_h", lines):
+        return                      # nowa instalacja / juz zmigrowane (stary klucz wyczyszczony)
+    if not _saved_explicitly(sect, "media_auto", lines):
+        media.value = media_auto_from_cache_hours(old.value)
+    hours = old.value
+    old.value = old.default         # saved_value=None -> wiersz player_cache_h znika z settings, bez ponownej migracji
+    _save_elements(sect, ["media_auto", "player_cache_h"])
     try:
         cfgmod.configfile.save()
     except Exception as exc:  # noqa: BLE001
         _log.error("Zapis ustawien po migracji 2.0 nie powiodl sie: %s", log.mask(str(exc)))
-    _log.info("Migracja 2.0: odswiezanie list filmow co %s h -> %s", old.value, media.value)
+    _log.info("Migracja 2.0: odswiezanie list filmow co %s h -> %s", hours, media.value)
 
 
 # ---------------------------------------------------------------------------

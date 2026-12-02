@@ -388,6 +388,13 @@ def sync_enigma_blacklist(bouquet_files: Iterable[str], path: Optional[str] = No
             pc.protectService(r)
         if hasattr(pc, "save"):
             pc.save()
+        if (refs or previous) and hasattr(pc, "open"):
+            # protectService pomija bukiet, ktory juz jest w blacklist - bez open() nowe kanaly bukietu
+            # (aktualizacja listy) graly bez PIN-u do restartu; open() rozwija bukiety na biezaca zawartosc
+            try:
+                pc.open()
+            except Exception as exc:  # noqa: BLE001
+                _log.info("Kontrola rodzicielska Enigmy: open() %s", log.mask(str(exc)))
         mode = "enigma" if refs else "own"
     elif refs or previous:
         p = path or compat.path(BLACKLIST_PATH)

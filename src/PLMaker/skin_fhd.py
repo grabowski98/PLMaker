@@ -264,22 +264,27 @@ def is_fhd() -> bool:
 
 
 def factor() -> float:
-    """1.0 dla FHD, 2/3 dla HD - do przeliczania pozycji w wierszach MultiContent."""
-    return 1.0 if is_fhd() else HD_FACTOR
+    """Skala wzgledem FHD: 1.0 dla FHD, 2/3 dla HD, 2.0 dla skorki UHD (pulpit 3840) - do skinow i wierszy
+    MultiContent. Bez tego na skorce 4K ekrany 1920x1080 zajmowaly lewa gorna cwiartke."""
+    try:
+        w = int(compat.desktop_width())
+    except Exception:
+        return 1.0
+    return HD_FACTOR if w < 1920 else w / 1920.0
 
 
-_cache = {}  # type: Dict[Tuple[str, bool], str]
+_cache = {}  # type: Dict[Tuple[str, float], str]
 
 
 def skin(name: str) -> str:
     """XML skina `name` dla biezacej rozdzielczosci."""
     if name not in _VARIANTS:
         name = "PLMakerChecklist"
-    fhd = is_fhd()
-    key = (name, fhd)
+    f = factor()
+    key = (name, round(f, 3))
     if key not in _cache:
         xml = _VARIANTS[name][0]
-        _cache[key] = xml if fhd else scale_skin(xml, HD_FACTOR)
+        _cache[key] = xml if f == 1.0 else scale_skin(xml, f)
     return _cache[key]
 
 

@@ -332,9 +332,10 @@ _NEXT_FHD = """<screen name="PLMakerPlayerNext" position="center,center" size="1
 
 
 def _skin(xml: str) -> str:
-    if skin_fhd.is_fhd():
+    f = skin_fhd.factor()                  # HD 2/3, FHD 1, skorka UHD 2
+    if f == 1.0:
         return xml
-    return skin_fhd.scale_skin(xml, skin_fhd.HD_FACTOR)
+    return skin_fhd.scale_skin(xml, f)
 
 
 def _sc(v: float) -> int:
@@ -615,6 +616,7 @@ class PlayerScreen(SafeScreen, Screen):
         self["pv_poster"] = Pixmap()
         self._pvInfo = {}                  # item_key -> opis z get_vod_info/get_series_info
         self._pvKey = ""
+        self._pvBusy = False               # najwyzej jedno pobieranie opisu naraz (panel: 1 zapytanie/s)
         self._pvPoster = LazyPoster(ctx.client, self["pv_poster"], self["pv_poster_ph"],
                                     pdata.posters_enabled(ctx.options))
         self._pvTimer = compat.new_timer(uisafe.guard(self._pvFetch, "Player: podglad", owner=self))
@@ -866,7 +868,8 @@ class PlayerScreen(SafeScreen, Screen):
             return
         info = self._pvInfo.get(key)
         if self.mode in PLOT_MODES:
-            if info is None:
+            if info is None and not self._pvBusy:      # w toku: biezaca pozycja po jego koncu (_pvDone)
+                self._pvBusy = True
                 compat.run_in_thread(pdata.fetch_preview, self.ctx.client, dict(it),
                                      on_done=lambda res, k=key: self._pvDone(k, res),
                                      on_error=lambda exc, k=key: self._pvFailed(k, exc))
@@ -878,15 +881,22 @@ class PlayerScreen(SafeScreen, Screen):
             if not icon:
                 self._pvPoster.request("")
             return
+        if self._pvBusy:
+            return
+        self._pvBusy = True
         compat.run_in_thread(pdata.fetch_preview, self.ctx.client, dict(it),
                              on_done=lambda res, k=key: self._pvDone(k, res),
                              on_error=lambda exc, k=key: self._pvFailed(k, exc))
 
     def _pvDone(self, key, info):
+        self._pvBusy = False
         if self._closed:
             return
         self._pvInfo[key] = dict(info or {})
         if key != self._pvKey:
+            # pozycje przewiniete w trakcie pomijamy - pobieramy tylko te, na ktorej stoi kursor
+            if self._pvKey and self._pvKey not in self._pvInfo:
+                self._pvTimer.start(PREVIEW_DELAY_MS, True)
             return
         self._updateTexts()
         if self.mode in PLOT_MODES:
@@ -901,7 +911,7 @@ class PlayerScreen(SafeScreen, Screen):
     def _searchingText(self) -> str:
         client = self.ctx.client
         try:
-            if client.catalog_cached():
+            if client.catalog_known():       # bez czytania dysku: to watek GUI
                 return SEARCHING_LOCAL
         except Exception:  # noqa: BLE001
             pass
@@ -1542,8 +1552,8 @@ def resume_choices(pos: int) -> list:
     return [("Wznów od %s" % fmt_time(pos), pos), ("Od początku", 0)]
 
 
-def ask_resume(session, pos: int, go):
-    """Jedno pytanie z zaznaczonym 'Wznów od 12:34'; EXIT = nie odtwarzaj."""
+def ask_resume(session, pos: int, go, on_cancel=None):
+    """Jedno pytanie z zaznaczonym 'Wznów od 12:34'; EXIT = nie odtwarzaj (wtedy on_cancel)."""
     if pos < pdata.RESUME_MIN_S:
         go(0)
         return
@@ -1551,6 +1561,8 @@ def ask_resume(session, pos: int, go):
     def chosen(choice=None):
         if choice:
             go(int(choice[1]))
+        elif on_cancel is not None:
+            on_cancel()
 
     uisafe.open_screen(session, chosen, ChoiceBox, title="Ten film był oglądany", list=resume_choices(pos))
 
@@ -1827,6 +1839,7 @@ class PlayerMixin(object):
         if seek is not None:
             try:
                 seek.seekTo(int(cur.target) * 90000)
+                self._pmSeekDone()           # reczny skok wygrywa z czekajacym wznowieniem
                 self.pm.update(cur.target)
             except Exception as e:  # noqa: BLE001
                 _log.debug("Player: kursor: %s", e)
@@ -1840,9 +1853,16 @@ class PlayerMixin(object):
 
     def _pmArm(self):
         self._pmTries = 0
+        self.pm.expect_seek(self._pmStartPos)   # do skoku wyjscie zapisuje pozycje startowa, nie ~0 s
         if self._pmStartPos > 0:
             self._pmSeekTimer.start(500, False)
         self._pmPollTimer.start(POLL_MS, False)
+
+    def _pmSeekDone(self):
+        """Reczne przewiniecie przed skokiem wznowienia: wznowienie odwolane, pozycja znow z odczytu."""
+        self._pmSeekTimer.stop()
+        self._pmStartPos = 0
+        self.pm.seek_done()
 
     # --- pozycja
     def _pmSeekable(self):
@@ -1898,6 +1918,7 @@ class PlayerMixin(object):
             self._pmSeekTimer.stop()
             target = self._pmStartPos
             self._pmStartPos = 0
+            self.pm.seek_done()
             try:
                 seek.seekTo(int(target) * 90000)
                 self.pm.update(target)
@@ -1906,6 +1927,7 @@ class PlayerMixin(object):
             return
         if self._pmTries >= RESUME_SEEK_TRIES:
             self._pmSeekTimer.stop()
+            self.pm.seek_done()              # gra od poczatku - dalej zapisujemy prawdziwa pozycje
             _log.info("Player: strumien nie pozwala przewijac - start od poczatku")
 
     # --- przewijanie
@@ -1923,6 +1945,7 @@ class PlayerMixin(object):
                 seek.seekRelative(-1 if seconds < 0 else 1, abs(int(seconds)) * 90000)
             except Exception as e:  # noqa: BLE001
                 _log.debug("Player: przewijanie: %s", e)
+        self._pmSeekDone()
         try:
             self.showAfterSeek()
         except Exception:  # noqa: BLE001
@@ -2051,12 +2074,24 @@ class PlayerMixin(object):
             self._pmLeaving = True
             uisafe.close_screen(self)
             return
-        nxt = self.pm.advance()
+        nxt = self.pm.next_item()
         if nxt is None:
             self._pmLeaving = True
             uisafe.close_screen(self)
             return
-        ask_resume(self.session, self.pm.store.get_resume(nxt), self.pmPlayCurrent)
+
+        # przejscie na nastepny odcinek dopiero po wyborze: EXIT na pytaniu o wznowienie zamyka
+        # odtwarzacz i nie rusza zapamietanej pozycji tego odcinka (stop() skonczonego nic nie zapisze)
+        def go(start=0):
+            if self._pmLeaving or self.pm.advance() is None:
+                return
+            self.pmPlayCurrent(start)
+
+        def cancel():
+            self._pmLeaving = True
+            uisafe.close_screen(self)
+
+        ask_resume(self.session, self.pm.store.get_resume(nxt), go, on_cancel=cancel)
 
     def pmPlayCurrent(self, start_pos=0, restart=False):
         refstr = self.pm_ctx.client.service_ref(self.pm.current)

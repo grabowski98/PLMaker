@@ -521,7 +521,41 @@ def cleanup_command(pdir: Optional[str] = None) -> str:
 
 
 def install_command(ipk: str, pdir: Optional[str] = None) -> str:
-    return "opkg install --force-reinstall --force-downgrade %s; rc=$?; %s; exit $rc" % (shlex.quote(ipk), cleanup_command(pdir))
+    # --no-install-recommends: aktualizacja wtyczki nie dociaga przy okazji cudzych pakietow (np. epgimport-rytec
+    # ze starego feedu obrazu - blad pobrania dawal kod 255, chociaz PLMaker sie zainstalowal)
+    return ("opkg install --force-reinstall --force-downgrade --no-install-recommends %s; rc=$?; %s; exit $rc"
+            % (shlex.quote(ipk), cleanup_command(pdir)))
+
+
+OPKG_INFO_DIRS = ("/var/lib/opkg/info", "/usr/lib/opkg/info")
+
+
+def installed_version(pkg: str = PACKAGE) -> str:
+    """Wersja zainstalowanego pakietu z bazy opkg ('' gdy brak)."""
+    for d in OPKG_INFO_DIRS:
+        p = os.path.join(compat.path(d), pkg + ".control")
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if line.startswith("Version:"):
+                        return line.split(":", 1)[1].strip()
+        except OSError:
+            continue
+    return ""
+
+
+def files_version(pdir: Optional[str] = None) -> str:
+    """__version__ z plikow wtyczki (jak version_of w install.sh), '' gdy brak."""
+    try:
+        with open(os.path.join(pdir or plugin_dir(), "__init__.py"), encoding="utf-8", errors="replace") as f:
+            m = re.search(r"""^__version__\s*=\s*["']([^"']*)["']""", f.read(), re.M)
+    except OSError:
+        return ""
+    return m.group(1) if m else ""
+
+
+# Slady nieudanej instalacji samego PLMakera w wyjsciu opkg (male litery)
+OPKG_FAIL_MARKERS = ("failed to extract", "package debris", "half-installed", "reinstreq", "could not lock")
 
 
 def clean_pyc(pdir: Optional[str] = None) -> int:
@@ -542,6 +576,9 @@ def clean_pyc(pdir: Optional[str] = None) -> int:
                 shutil.rmtree(os.path.join(root, d), ignore_errors=True)
                 n += 1
     return n
+
+
+_consoles = []                         # aktywne eConsoleAppContainer (bez referencji GC zabilby opkg)
 
 
 def run_console(cmd: str, on_done: Callable[[int, str], None]) -> object:
@@ -573,10 +610,14 @@ def run_console(cmd: str, on_done: Callable[[int, str], None]) -> object:
             buf.append(d.decode("utf-8", "replace") if isinstance(d, bytes) else str(d))
 
         def closed(rc):
+            if cont in _consoles:
+                _consoles.remove(cont)
             on_done(int(rc or 0), "".join(buf))
+        _consoles.append(cont)             # ~eConsoleAppContainer zabija proces (SIGKILL) - trzymamy do konca
         cont.dataAvail.append(data)
         cont.appClosed.append(closed)
-        cont.execute(cmd)
+        if cont.execute(cmd):              # nie wystartowalo - appClosed nie przyjdzie (jak Components.Console)
+            closed(1)
         return cont
 
     import subprocess
@@ -614,10 +655,28 @@ def prepare_file(p: str, expected_sha: str = "") -> Tuple[str, str]:
 
 def install_ipk(ipk: str, on_done: Callable[[bool, str], None]) -> None:
     """Kroki 4-5: opkg --force-reinstall + usuniecie .pyc (polecenie i dodatkowo Python)."""
+    try:
+        target = check_package(ipk)
+    except Exception:  # noqa: BLE001
+        target = ""
+    before = installed_version()
+
     def finished(rc, output):
         removed = clean_pyc()
         tail = "\n".join((output or "").strip().splitlines()[-6:])
         _log.info("opkg zakonczony kodem %s; usunieto pyc/__pycache__: %d", rc, removed)
+        low = (output or "").lower()
+        if (rc != 0 and target and before != target and installed_version() == target
+                and files_version() == target and not any(m in low for m in OPKG_FAIL_MARKERS)):
+            # opkg zglosil blad przy cudzym pakiecie (np. zalecany z nieaktualnego feedu obrazu),
+            # ale PLMaker jest juz w nowej wersji - to sukces. Samo .control nie wystarcza: opkg zapisuje je
+            # przed rozpakowaniem plikow (pelny flash), a reinstalacja tej samej wersji miala je juz wczesniej.
+            _log.warning("opkg kod %s, ale PLMaker %s zainstalowany: %s", rc, target, log.mask(tail))
+            _save_cache({})
+            on_done(True, "Zainstalowano PLMaker %s. Zmiany zadziałają po ponownym uruchomieniu dekodera.\n"
+                          "(Menedżer pakietów zgłosił problem z dodatkowym pakietem obrazu – PLMaker go "
+                          "nie potrzebuje.)" % target)
+            return
         if rc != 0:
             on_done(False, "Instalacja nie powiodła się (opkg, kod %s).\n%s" % (rc, log.mask(tail)))
             return

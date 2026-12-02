@@ -21,7 +21,8 @@ from . import compat, log
 
 _log = log.get_logger(__name__)
 
-STARTUP_KEYS = ("startupservice", "startupservice_onstandby")
+STARTUP_KEYS = ("startupservice",)
+ONSTANDBY_KEY = "startupservice_onstandby"      # ConfigYesNo "takze po wybudzeniu" (nie referencja kanalu)
 SETTINGS_FILE = "/etc/enigma2/settings"          # przez compat.path
 INDEX_FILES = ("bouquets.tv", "bouquets.radio")
 IGNORED_KEY = "startup_dead_ignored"             # state.json: ref, o ktory uzytkownik juz odpowiedzial "Nie"
@@ -187,7 +188,7 @@ def status_lines(cfg=None, values: Optional[Dict[str, str]] = None) -> List[str]
     """Polecenie "plmaker startup": bez adresow (moga zawierac login i haslo) - tylko nazwa kanalu."""
     values = startup_values(cfg) if values is None else values
     dead = dict(check_startup_service(values=values))
-    labels = {"startupservice": "Kanał startowy", "startupservice_onstandby": "Kanał po wybudzeniu"}
+    labels = {"startupservice": "Kanał startowy"}
     lines = []
     for key in STARTUP_KEYS:
         ref = (values.get(key) or "").strip()
@@ -208,7 +209,8 @@ def status_lines(cfg=None, values: Optional[Dict[str, str]] = None) -> List[str]
 
 
 def clear_startup_service(cfg=None, configfile=None) -> List[str]:
-    """TYLKO watek GUI: kanal startowy (i po wybudzeniu) = "" + configfile.save(). Zwraca wyczyszczone klucze."""
+    """TYLKO watek GUI: kanal startowy = "" i "takze po wybudzeniu" = False (jak unsetStartupService OpenATV)
+    + configfile.save(). Zwraca wyczyszczone klucze (tylko kanal - sama flaga nie jest kanalem)."""
     if cfg is None or configfile is None:
         try:
             from Components.config import config as _cfg, configfile as _cf
@@ -230,7 +232,16 @@ def clear_startup_service(cfg=None, configfile=None) -> List[str]:
             except Exception as exc:  # noqa: BLE001
                 _log.debug("Kanal startowy: save %s: %s", key, exc)
             cleared.append(key)
-    if cleared and configfile is not None:
+    changed = bool(cleared)
+    el = _element(cfg, ONSTANDBY_KEY)
+    if el is not None and getattr(el, "value", False):
+        el.value = False                         # ConfigYesNo: bool, nie "" (getText -> KeyError)
+        try:
+            el.save()
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("Kanal startowy: save %s: %s", ONSTANDBY_KEY, exc)
+        changed = True
+    if changed and configfile is not None:
         configfile.save()
     _log.info("Kanal startowy Enigmy: wyczyszczono %s", ", ".join(cleared) or "nic (byl pusty)")
     return cleared
@@ -298,7 +309,11 @@ class StartupPrompt(object):
 
     def tick(self) -> bool:
         """True = pytanie zostalo zlecone."""
-        if self.stopped or compat.is_shutting_down():
+        if self.stopped:
+            return False
+        if compat.is_shutting_down():
+            if not compat.shutdown_final():
+                self._arm(STANDBY_RETRY_S)               # pytanie o restart ('Nie'): sprawdzimy za chwile
             return False
         try:
             return self._check()

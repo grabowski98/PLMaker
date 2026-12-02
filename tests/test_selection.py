@@ -351,3 +351,168 @@ def test_reconcile_real_data_twice_is_stable():
     rep = selection.reconcile(sel, "live", cats, None, _opts(), NOW + DAY)
     assert sel == snapshot
     assert (rep.added, rep.renamed, rep.missing, rep.removed) == ([], [], [], [])
+
+
+# ------------------------------------------------------------------ inna lista u tego samego dostawcy
+
+def test_completely_other_list_drops_old_selection_at_once():
+    sel = _sel([_item("1", "PL| OGÓLNOTEMATYCZNE HD/RAW"), _item("2", "PL| INFORMACYJNE HD/RAW"),
+                _item("3", "PL| FILMOWE HD/RAW")])
+    cats = [("501", "POLSKA | SPORT"), ("502", "POLSKA | BAJKI"), ("503", "POLSKA | MUZYKA")]
+    rep = selection.reconcile(sel, "live", cats, None, _opts(), NOW)
+    assert _ids(sel) == ["501", "502", "503"]                            # zadnego "brak u dostawcy"
+    assert not any(it.missing_since for it in sel.live.items)
+    assert not any(it.new for it in sel.live.items)                      # jak pierwsze pobranie
+    assert len(rep.removed) == 3 and not rep.missing
+
+
+def test_renumbered_ids_with_same_names_keep_selection():
+    sel = _sel([_item("1", "PL| OGÓLNOTEMATYCZNE HD/RAW", on=True)])
+    cats = [("901", "PL| OGÓLNOTEMATYCZNE HD/RAW"), ("902", "PL| INFORMACYJNE HD/RAW")]
+    selection.reconcile(sel, "live", cats, None, _opts(), NOW)
+    assert _by_id(sel, "901") is not None and _by_id(sel, "901").on is True   # nastepca, nie reset
+
+
+def test_one_category_gone_still_waits_as_missing():
+    sel = _sel([_item("1", "PL| OGÓLNOTEMATYCZNE HD/RAW"), _item("2", "PL| INFORMACYJNE HD/RAW")])
+    selection.reconcile(sel, "live", [("1", "PL| OGÓLNOTEMATYCZNE HD/RAW")], None, _opts(), NOW)
+    assert _by_id(sel, "2").missing_since == NOW
+
+
+def test_unchecked_missing_category_is_dropped_on_save():
+    sel = _sel([_item("1", "PL| A", on=False, missing_since=NOW), _item("2", "PL| B", on=True, missing_since=NOW),
+                _item("3", "PL| C", on=False)])
+    assert selection.drop_unchecked_missing(sel.live) == 1
+    assert _ids(sel) == ["2", "3"]
+
+
+# ------------------------------------------------------------------ zmiana serwera dostawcy (skrot hosta)
+
+OLD_FP, NEW_FP = "aaaaaaaaaaaa", "bbbbbbbbbbbb"
+
+
+def test_other_server_with_colliding_ids_starts_selection_over():
+    """Inny serwer ma te same ID ("1", "2"...), ale inne kategorie: stary wybor nie moze przejsc na nowe
+    kategorie ani zostac jako "brak u dostawcy"."""
+    sel = _sel([_item("1", "SPORT"), _item("2", "DZIECI"), _item("77", "FILMY I SERIALE"),
+                _item("3", "MUZYKA", on=False)])
+    sel.live.provider = OLD_FP
+    cats = [("1", "PL| OGÓLNOTEMATYCZNE HD/RAW"), ("2", "EN| NEWS"), ("3", "PL| INFORMACYJNE HD/RAW")]
+    rep = selection.reconcile(sel, "live", cats, None, _opts(), NOW, provider=NEW_FP)
+    assert _ids(sel) == ["1", "2", "3"]
+    assert not any(it.missing_since for it in sel.live.items)
+    assert [it.on for it in sel.live.items] == [True, False, True]      # wstepne zaznaczenie jak pierwsze pobranie
+    assert sel.live.provider == NEW_FP and sel.live.known == ["1", "2", "3"]
+    assert "FILMY I SERIALE" in rep.removed
+
+
+def test_same_server_keeps_missing_category():
+    sel = _sel([_item("1", "PL| A"), _item("2", "PL| B")])
+    sel.live.provider = NEW_FP
+    selection.reconcile(sel, "live", [("1", "PL| A")], None, _opts(), NOW, provider=NEW_FP)
+    assert _by_id(sel, "2").missing_since == NOW
+
+
+def test_other_host_same_list_keeps_selection():
+    """Druga domena tego samego panelu (te same ID i nazwy) - wybor zostaje, tylko nowy skrot."""
+    sel = _sel([_item("1", "PL| A"), _item("2", "PL| B", on=False), _item("3", "PL| C")])
+    sel.live.provider = OLD_FP
+    cats = [("1", "PL| A"), ("2", "PL| B"), ("3", "PL| C")]
+    selection.reconcile(sel, "live", cats, None, _opts(), NOW, provider=NEW_FP)
+    assert [(it.id, it.on) for it in sel.live.items] == [("1", True), ("2", False), ("3", True)]
+    assert sel.live.provider == NEW_FP
+
+
+def test_without_provider_old_behaviour():
+    sel = _sel([_item("1", "PL| A"), _item("2", "PL| B")])
+    sel.live.provider = OLD_FP
+    selection.reconcile(sel, "live", [("1", "PL| A")], None, _opts(), NOW)
+    assert _by_id(sel, "2").missing_since == NOW and sel.live.provider == OLD_FP
+
+
+def _mixed_list(n_missing, n_present_on, n_present_off=0):
+    old = [_item("o%d" % i, "STARY %d" % i, missing_since=NOW - 2 * DAY) for i in range(n_missing)]
+    new_on = [_item("n%d" % i, "PL| NOWY %d" % i) for i in range(n_present_on)]
+    new_off = [_item("f%d" % i, "EN| NOWY %d" % i, on=False) for i in range(n_present_off)]
+    sel = _sel(old + new_on + new_off)
+    cats = [(it.id, it.provider_name) for it in new_on + new_off]
+    return sel, cats
+
+
+def test_legacy_mixed_list_is_cleaned_once():
+    """Lista sprzed 2.1.7 (bez skrotu serwera) juz pomieszana: 9 zaznaczonych kategorii starego serwera
+    zniklo naraz - jednorazowo usuniete, nowe zostaja."""
+    sel, cats = _mixed_list(9, 9, 424)
+    rep = selection.reconcile(sel, "live", cats, None, _opts(), NOW, provider=NEW_FP)
+    assert not any(it.missing_since for it in sel.live.items)
+    assert len(sel.live.items) == 433 and sum(1 for it in sel.live.items if it.on) == 9
+    assert sel.live.provider == NEW_FP and not any(cid.startswith("o") for cid in sel.live.known)
+    assert len(rep.removed) == 9
+
+
+def test_legacy_single_missing_category_is_kept():
+    sel, cats = _mixed_list(1, 5)
+    selection.reconcile(sel, "live", cats, None, _opts(), NOW, provider=NEW_FP)
+    assert _by_id(sel, "o0") is not None and _by_id(sel, "o0").missing_since == NOW - 2 * DAY
+
+
+def test_legacy_small_outage_of_big_selection_is_kept():
+    sel, cats = _mixed_list(3, 12)                       # 3 z 15 zaznaczonych - chwilowa przerwa, nie inny serwer
+    selection.reconcile(sel, "live", cats, None, _opts(), NOW, provider=NEW_FP)
+    assert sum(1 for it in sel.live.items if it.missing_since) == 3
+
+
+def test_legacy_ppv_batch_of_same_server_is_kept():
+    """Lista sprzed 2.1.7, ten sam serwer: 3 zaznaczone kategorie PPV ukryte razem (brak wydarzen) nie sa
+    dowodem zmiany serwera - czekaja jako "brak u dostawcy" i wracaja zaznaczone."""
+    present = [_item("n%d" % i, "PL| NOWY %d" % i) for i in range(3)]
+    ppv = [_item("p%d" % i, "PL| PPV %d" % i, missing_since=NOW - 5 * DAY) for i in range(3)]
+    sel = _sel(present + ppv)
+    cats = [(it.id, it.provider_name) for it in present]
+    rep = selection.reconcile(sel, "live", cats, None, _opts(), NOW, provider=NEW_FP)
+    assert not any(n.startswith("PL| PPV") for n in rep.removed)
+    assert [(it.id, it.on, it.missing_since) for it in sel.live.items if it.id.startswith("p")] == \
+        [("p%d" % i, True, NOW - 5 * DAY) for i in range(3)]
+    cats2 = cats + [(it.id, it.provider_name) for it in ppv]
+    selection.reconcile(sel, "live", cats2, None, _opts(), NOW + DAY, provider=NEW_FP)
+    assert [(it.id, it.on, it.new, it.missing_since) for it in sel.live.items if it.id.startswith("p")] == \
+        [("p%d" % i, True, False, None) for i in range(3)]
+
+
+def test_legacy_mixed_list_with_ppv_is_cleaned_whole():
+    """Paczka starego serwera z jedna kategoria PPV (np. "PPV MMA") nadal znika w calosci."""
+    sel, cats = _mixed_list(9, 9, 424)
+    sel.live.items[0].provider_name = "PL| PPV MMA"
+    rep = selection.reconcile(sel, "live", cats, None, _opts(), NOW, provider=NEW_FP)
+    assert len(rep.removed) == 9 and "PL| PPV MMA" in rep.removed
+    assert not any(it.id.startswith("o") for it in sel.live.items)
+
+
+def test_other_server_resets_custom_order():
+    """Inny dostawca: lista od nowa idzie za kolejnoscia dostawcy (jak dawne czyszczenie przy zmianie linku)."""
+    sel = _sel([_item("1", "SPORT"), _item("2", "DZIECI"), _item("3", "MUZYKA")], custom_order=True)
+    sel.live.provider = OLD_FP
+    cats = [("1", "UK| MOVIES"), ("2", "UK| NEWS"), ("3", "UK| KIDS")]
+    selection.reconcile(sel, "live", cats, None, _opts(), NOW, provider=NEW_FP)
+    assert sel.live.custom_order is False and sel.live.provider == NEW_FP
+
+
+def test_legacy_cleanup_runs_only_once():
+    sel, cats = _mixed_list(1, 2)
+    selection.reconcile(sel, "live", cats, None, _opts(), NOW, provider=NEW_FP)
+    # pozniej (serwer juz zapamietany) chwilowo znikaja 3 kategorie naraz - czekaja jako "brak u dostawcy"
+    later = NOW + DAY
+    cats2 = [("n0", "PL| NOWY 0")]
+    sel.live.items += [_item("x1", "PL| X1"), _item("x2", "PL| X2")]
+    selection.reconcile(sel, "live", cats2, None, _opts(), later, provider=NEW_FP)
+    assert {it.id for it in sel.live.items if it.missing_since == later} == {"n1", "x1", "x2"}
+
+
+def test_provider_saved_in_file_only_for_provider_lists(tmp_path):
+    sel = selection.default_selection()
+    sel.live.provider = NEW_FP
+    sel.vod.provider = "nie-hex!"
+    d = selection.to_dict(sel)
+    assert d["live"]["provider"] == NEW_FP and "provider" not in d["vod"] and "provider" not in d["thematic"]
+    back = selection.from_dict(json.loads(json.dumps(d)))
+    assert back.live.provider == NEW_FP and back.vod.provider == ""

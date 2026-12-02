@@ -35,6 +35,7 @@ DEFAULT_RESUME_S = 8.0            # po wyschnieciu bufora: ile zebrac zanim znow
 DEFAULT_STALL_S = 8.0
 DEFAULT_GIVE_UP_S = 90.0
 DEFAULT_IDLE_CLOSE_S = 6.0        # klient odszedl -> po tylu s zamykamy dostawce (zwalniamy max_conn=1)
+PREEMPT_HOLD_S = 30.0             # po "Tak" (film/archiwum zamiast nagrania) rejestrator tyle s nie bierze przekaznika
 DRY_S = 2.0                       # tyle s bez danych od dostawcy przy pustym buforze = "wysechl"
 RECONNECT_SCHEDULE = (3.0, 6.0, 10.0, 15.0, 20.0)
 DEFAULT_UA = "VLC/3.0.21 LibVLC/3.0.21"
@@ -681,6 +682,11 @@ def _has_sinks(sess) -> bool:
     return any(k.alive for k in getattr(sess, "sinks", ()) or ())
 
 
+def _idle(sess) -> bool:
+    """Sesja bez odtwarzacza i bez nagrania (czeka na zamkniecie po idle_close_s)."""
+    return sess.client is None and not _has_sinks(sess)
+
+
 def _send_all(sock, data, client) -> bool:
     mv = memoryview(data)
     while len(mv):
@@ -747,6 +753,7 @@ class Relay(object):
         self._reconnects_day = None
         self._reconnects = 0
         self._last_reconnect_ts = 0.0
+        self._preempt_until = 0.0    # B13: nagranie przerwane na zyczenie (film/archiwum) - time.monotonic
 
     def __repr__(self):
         return "<Relay 127.0.0.1:%d tokens=%d>" % (self.port, len(self._tokens))
@@ -845,6 +852,20 @@ class Relay(object):
         threading.Thread(target=self._end_session, args=(sess,), daemon=True).start()
         return True
 
+    def release_now(self) -> bool:
+        """Test predkosci: kanal zatrzymany - od razu zamyka polaczenie do dostawcy (bez czekania idle_close_s;
+        konto z 1 polaczeniem odrzuciloby test). Trwa nagrywanie z tego polaczenia (B13) albo brak sesji -> False,
+        nic nie zamykamy. Tokeny zostaja (wznowienie kanalu po tescie). Wolac poza watkiem GUI (join do 3 s)."""
+        with self._switch:
+            with self._lock:
+                sess = self._session
+                if sess is None or _has_sinks(sess):
+                    return False
+                self._session = None
+            LOG.info("Przekaznik [%s]: zwalniam polaczenie do dostawcy (test predkosci)", sess.token)
+            self._end_session(sess)
+        return True
+
     def resume(self) -> bool:
         """Koniec czuwania. True gdy w czuwaniu zamknelismy polaczenie grajacego kanalu (B10: trzeba go wlaczyc
         od nowa - samo wybudzenie zostawialo odtwarzacz na zamknietym gniezdzie)."""
@@ -870,13 +891,13 @@ class Relay(object):
         if sess.thread.is_alive() and sess.thread is not threading.current_thread():
             sess.thread.join(join_s)
 
-    def _session_for(self, token, for_sink=False):
+    def _session_for(self, token, for_sink=False, take_idle=False):
         # Szybkie X->Y->Z: bez _switch watek Z mogl utworzyc sesje, gdy Y czekal na zamkniecie X,
         # a potem Y nadpisywal _session - sesja Z zostawala bez nadzoru z jedynym polaczeniem do dostawcy.
         with self._switch:
-            return self._session_for_locked(token, for_sink)
+            return self._session_for_locked(token, for_sink, take_idle)
 
-    def _session_for_locked(self, token, for_sink=False):
+    def _session_for_locked(self, token, for_sink=False, take_idle=False):
         with self._lock:
             url = self._tokens.get(token)
             if url is None or self._stopping:
@@ -885,6 +906,10 @@ class Relay(object):
             if cur is not None and not cur.dead and (
                     cur.token == token or (_has_sinks(cur) and same_stream(cur.url, url))):
                 return cur               # ten sam kanal (B13: takze z innym adresem, gdy nagrywa z niego rejestrator)
+            if for_sink and cur is not None and not cur.dead and not (take_idle and _idle(cur)):
+                # nagranie nie zamyka zywej sesji innego kanalu (wyscig: tee_download czekal na _switch, a w tym
+                # czasie uzytkownik potwierdzil zmiane kanalu - nowy kanal dostawal EOF)
+                return None
             if not for_sink:
                 if self._suspended and _standby_active():
                     return None          # czuwanie: odtwarzacz nie powinien grac - nie zajmujemy konta
@@ -921,58 +946,91 @@ class Relay(object):
             return None
         return sess.url
 
-    def tee_token(self, sid, url: str) -> Optional[str]:
+    def _preempt_hold(self) -> bool:
+        return time.monotonic() < self._preempt_until
+
+    def preempt_recording(self) -> bool:
+        """B13: uzytkownik potwierdzil film/archiwum/kanal spoza przekaznika w trakcie nagrywania (konto z 1
+        polaczeniem) - zamykamy sesje nagrania, zeby zwolnic polaczenie u dostawcy. Watek GUI: bez _switch
+        (inny watek moze go trzymac do 3 s), zamkniecie w tle. True gdy cos przerwano."""
+        with self._lock:
+            sess = self._session
+            if sess is None or not _has_sinks(sess):
+                return False
+            sess.preempted = True
+            self._session = None
+            self._preempt_until = time.monotonic() + PREEMPT_HOLD_S
+        LOG.info("Przekaznik [%s]: nagrywanie przerwane na zyczenie - zwalniam polaczenie", sess.token)
+        threading.Thread(target=self._end_session, args=(sess,), daemon=True).start()
+        return True
+
+    def tee_token(self, sid, url: str, take_idle=False) -> Optional[str]:
         """Rejestrator: token do nagrywania kanalu `sid` z pierscienia albo None (przekaznikiem gra inny kanal -
         wtedy wlasne polaczenie albo czekanie, jak dotad). Nic nie gra przez przekaznik -> nagrywanie i tak przez
-        przekaznik: gdy potem wlaczysz ten kanal, odtwarzacz dolaczy do tego samego polaczenia."""
-        if not self.running or self._stopping:
+        przekaznik: gdy potem wlaczysz ten kanal, odtwarzacz dolaczy do tego samego polaczenia.
+        take_idle (konto z 1 polaczeniem): sesja innego kanalu bez odtwarzacza i bez nagrania (za chwile
+        zamykana) nie blokuje - nagranie ja przejmie. Wywolanie z watku GUI - nic tu nie zamykamy."""
+        if not self.running or self._stopping or self._preempt_hold():
             return None
         sess = self._session
         if sess is not None and not sess.dead:
             key = stream_key(sess.url)
-            return sess.token if key is not None and key[1] == str(sid) else None
+            if key is not None and key[1] == str(sid):
+                return sess.token
+            return self.register(url) if take_idle and _idle(sess) else None
         return self.register(url)
 
-    def _tee_session(self, token):
+    def _tee_session(self, token, take_idle=False):
         """(sesja albo None, czy inny kanal zajal przekaznik)."""
         with self._lock:
             url = self._tokens.get(token)
-            if url is None or self._stopping:
+            if url is None or self._stopping or self._preempt_hold():
                 return None, True
             cur = self._session
             if cur is not None and not cur.dead:
                 if cur.token == token or same_stream(cur.url, url):
                     return cur, False
-                return None, True
-        return self._session_for(token, for_sink=True), False
+                if not (take_idle and _idle(cur)):
+                    return None, True
+        sess = self._session_for(token, for_sink=True, take_idle=take_idle)
+        return sess, sess is None
 
-    def tee_download(self, token, path, stop_ts, cancel, clock=time.time, fallback=None) -> int:
+    def tee_download(self, token, path, stop_ts, cancel, clock=time.time, fallback=None, take_idle=False) -> int:
         """B13: nagrywanie z pierscienia przekaznika (drugi odbiorca) - bez drugiego polaczenia do dostawcy.
         Konczy sie z koncem okna albo gdy przekaznik zajmie inny kanal (konto z 1 polaczeniem: nagranie
         przerwane, rejestrator sprobuje znowu). fallback(path, stop_ts, cancel) -> bajty: dalszy zapis wlasnym
-        polaczeniem (konto z wieloma polaczeniami). Zwraca liczbe zapisanych bajtow."""
+        polaczeniem (konto z wieloma polaczeniami). take_idle: tylko przy pierwszym podpieciu (pozniej nowy kanal
+        po potwierdzonym zapie, jeszcze bez odtwarzacza, nie moze stracic przekaznika). Zwraca liczbe bajtow."""
         written = 0
+        attached = False
+        preempted = False
         compat_dir = os.path.dirname(path)
         if compat_dir and not os.path.isdir(compat_dir):
             os.makedirs(compat_dir)
         LOG.info("Przekaznik [%s]: nagrywanie z bufora przekaznika (jedno polaczenie)", token)
         with open(path, "ab") as f:
             while not cancel.is_set() and clock() < stop_ts and not self._stopping:
-                sess, taken = self._tee_session(token)
+                sess, taken = self._tee_session(token, take_idle and not attached)
                 if sess is None:
                     if taken:
+                        preempted = self._preempt_hold()
                         break
                     cancel.wait(1.0)
                     continue
                 sink = sess.add_sink()
+                attached = True
                 try:
                     written += sess.feed_sink(sink, f, stop_ts, cancel, clock)
                 finally:
                     sess.remove_sink(sink)
+                if getattr(sess, "preempted", False):
+                    preempted = True     # uzytkownik wybral film/archiwum - bez nowego polaczenia i bez fallbacku
+                    break
                 if not (sess.dead or sess.stopped):
                     continue
                 cancel.wait(0.5)        # sesja skonczona (zerwanie/rezygnacja) - za chwile nowa albo inny kanal
-        if fallback is not None and not cancel.is_set() and clock() < stop_ts and not self._stopping:
+        if fallback is not None and not preempted and not cancel.is_set() and clock() < stop_ts \
+                and not self._stopping:
             LOG.info("Przekaznik [%s]: inny kanal w przekazniku - nagrywanie dalej wlasnym polaczeniem", token)
             return written + int(fallback(path, stop_ts, cancel) or 0)
         if not cancel.is_set() and clock() < stop_ts:
@@ -1235,6 +1293,15 @@ def _ask_zap(session, on_yes) -> None:
 def _play_confirmed(nav, ref, args, kw):
     _zap_bypass[0] = True
     try:
+        try:
+            s = ref.toString()
+            r = _relay
+            if r is not None and r.running and make_relay_ref(s) == s and zap_breaks_recording(s):
+                # film/archiwum/kanal spoza przekaznika: przekaznik nie dostanie zadania, wiec sam nie zamknie
+                # sesji nagrania - konto z 1 polaczeniem mialo dwa polaczenia naraz
+                r.preempt_recording()
+        except Exception:  # noqa: BLE001
+            LOG.exception("Przekaznik: przerwanie nagrania po potwierdzeniu")
         nav.playService(ref, *args, **kw)
     except Exception:  # noqa: BLE001
         LOG.exception("Przekaznik: zmiana kanalu po potwierdzeniu")
@@ -1581,6 +1648,12 @@ def stop() -> None:
 
 def get_relay() -> Optional[Relay]:
     return _relay
+
+
+def release_now() -> bool:
+    """Relay.release_now na dzialajacym przekazniku (test predkosci). False gdy nic nie zamknieto."""
+    r = _relay
+    return bool(r is not None and r.running and r.release_now())
 
 
 def stats() -> dict:

@@ -74,3 +74,22 @@ def test_epg_import_status_without_epgimport(monkeypatch):
     epg = pytest.importorskip("PLMaker.epg")
     monkeypatch.setitem(sys.modules, "Plugins.Extensions.EPGImport", None)
     assert epg.import_status() == (False, "")
+
+
+def test_epg_import_retried_after_running_one_finishes(monkeypatch):
+    epg = pytest.importorskip("PLMaker.epg")
+    state = {"running": True}
+    calls = []
+    monkeypatch.setattr(epg, "import_status", lambda: (state["running"], ""))
+    monkeypatch.setattr(epg, "_retry", {"timer": None, "polls": 0})
+    real = epg.trigger_import
+    monkeypatch.setattr(epg, "trigger_import", lambda: calls.append(1) or True)
+    epg._queue_retry()
+    t = epg._retry["timer"]
+    assert t.isActive()
+    t.fire()
+    assert calls == [] and t.isActive()          # nadal trwa - czekamy
+    state["running"] = False
+    t.fire()
+    assert calls == [1] and not t.isActive()     # jeden ponowny import
+    assert callable(real)

@@ -18,7 +18,10 @@ from .ui import (PRODUCT, ScrollLabel, StaticText, Screen, _Base, _HD, _err_text
 _log = log.get_logger(__name__)
 
 TITLE = "Aktualizacja wtyczki"
-REBOOT_QUESTION = "Uruchomić ponownie dekoder teraz?"
+# Zgemma H11S potrafi zawisnac przy zamykaniu systemu (czarny ekran, pomaga tylko odlaczenie zasilania)
+REBOOT_WARNING = ("Uwaga: na Zgemma H11S restart potrafi zawisnąć na czarnym ekranie. "
+                  "Jeśli trwa ponad 2 minuty, odłącz zasilanie na 10 s.")
+REBOOT_QUESTION = "Uruchomić ponownie dekoder teraz?\n\n" + REBOOT_WARNING
 NOTIFY_TEXT = "Jest nowa wersja PLMaker %s – zainstalować?"
 NOTIFY_CHOICES = [("Tak", "yes"), ("Później", "later"), ("Pokaż zmiany", "changes")]
 BUSY_TEXT = "Trwa aktualizacja bukietów - poczekaj na jej zakończenie."
@@ -94,6 +97,7 @@ class PLMakerUpdate(SafeScreen, Screen, _Base):
         self._initBase()
         self.info = info or {"status": "checking"}
         self._busy = False
+        self._searching = False         # Z pliku…: szukanie .ipk w watku tla
         self._autoInstall = bool(install)
         self["text"] = ScrollLabel("")
         self["key_red"] = StaticText("Wstecz")
@@ -151,7 +155,7 @@ class PLMakerUpdate(SafeScreen, Screen, _Base):
         self.close()
 
     def keyGreen(self):
-        if self._busy or self.info.get("status") == "checking":
+        if self._busy or self._searching or self.info.get("status") == "checking":
             return
         if self.info.get("status") == "update":
             self._ask("Zainstalować PLMaker %s?\nPrzed instalacją powstanie kopia ustawień dekodera."
@@ -164,9 +168,23 @@ class PLMakerUpdate(SafeScreen, Screen, _Base):
             uisafe.open_screen(self.session, None, PLMakerChangelog, self.info)
 
     def keyFromFile(self):
-        if self._busy:
+        if self._busy or getattr(self, "_searching", False):
             return
-        files = updater.find_local_ipks()
+        # listdir /media/hdd i odczyt .ipk w watku tla: uspiony dysk albo zawieszony udzial sieciowy
+        # zamrozilby obraz. Bez _busy - Wstecz zamyka okno, gdy szukanie wisi.
+        self._searching = True
+        self._show("Szukam plików PLMaker .ipk…")
+        compat.run_in_thread(updater.find_local_ipks, on_done=self._filesFound, on_error=self._filesNotFound)
+
+    def _filesNotFound(self, exc=None):
+        _log.warning("Szukanie plikow .ipk: %s", _err_text(exc))
+        self._filesFound([])
+
+    def _filesFound(self, files):
+        self._searching = False
+        if self._closedFlag:
+            return
+        self._show()
         if not files:
             self._message("Nie znaleziono pliku PLMaker .ipk w /tmp, /media/hdd, /media/usb ani "
                           "/media/hdd/backup.", "info")

@@ -1247,7 +1247,7 @@ class PlayerClient(object):
         self._cache = cache
         self._mem = {}           # type: Dict[str, object]
         self._norm = {}          # type: Dict[str, tuple]
-        self._index = {}         # type: Dict[str, tuple]   # tag -> (lista znormalizowana, [(tytul_fold, pozycja)])
+        self._index = {}         # type: Dict[str, tuple]   # tag -> (liczba kategorii, wiersze indeksu, surowy katalog)
         self._warm = threading.Lock()   # jedno pobieranie calego katalogu naraz (rozgrzewka i szukanie)
         self._refreshing = set()
         self._lock = threading.Lock()
@@ -1425,11 +1425,20 @@ class PlayerClient(object):
             cats = norm_categories(self._call(cat_action, True))
             check()
             report(kind, 0, len(cats), "Cały katalog %s" % what)
+            http = self.http
+            saved = (getattr(http, "on_bytes", None), getattr(http, "on_items", None))
+            # postep pobierania i wczytywania calego katalogu (dziesiatki MB - bez tego tekst stal minutami)
+            http.on_bytes = lambda n, k=kind, w=what, t=len(cats): report(
+                k, 0, t, "Cały katalog %s – pobrano %.1f MB" % (w, n / 1048576.0))
+            http.on_items = lambda n, k=kind, w=what, t=len(cats): report(
+                k, 0, t, "Cały katalog %s – wczytano %d pozycji" % (w, n))
             try:
                 whole = _as_list(self._call(list_action, True))
             except Exception as e:  # noqa: BLE001 - niektore panele nie podaja calego katalogu
                 logger.info("Player: caly katalog %s niedostepny (%s) - po kategoriach", kind, log.mask(str(e)))
                 whole = []
+            finally:
+                http.on_bytes, http.on_items = saved
             items = 0
             if whole:
                 groups = dict((c["id"], []) for c in cats)
@@ -1450,6 +1459,13 @@ class PlayerClient(object):
                         logger.info("Player: kategoria %s: %s", c.get("id"), log.mask(str(e)))
             with self._lock:
                 self._norm = dict((k, v) for k, v in self._norm.items() if not k.startswith(kind))
+            if whole:      # indeks wyszukiwania na dysku raz na wersje katalogu (Player go tylko czyta)
+                check()
+                try:
+                    with self._warm:
+                        self._search_rows(kind)
+                except Exception as e:  # noqa: BLE001 - szukanie zbuduje indeks samo
+                    logger.info("Player: indeks wyszukiwania %s: %s", kind, log.mask(str(e)))
             report(kind, len(cats), len(cats), "Gotowe: %s" % what)
             out[kind] = {"categories": len(cats), "items": items}
         return out
@@ -1464,29 +1480,85 @@ class PlayerClient(object):
         cats = self._cat_names("get_series_categories", fetch=True)
         return self._normed("series:*", self._call("get_series", force), norm_series_list, "", cats)
 
-    def _title_index(self, tag: str, items: List[dict]) -> list:
-        """[(tytul bez znacznikow i polskich znakow, pozycja)] - liczone raz na wersje katalogu (fold/parse_title
-        dla dziesiatek tysiecy pozycji to sekundy na slabym procesorze dekodera)."""
+    _SEARCH_KINDS = {
+        "vod": (KIND_VOD, "get_vod_streams", "get_vod_categories", norm_vod_streams),
+        "series": (KIND_SERIES, "get_series", "get_series_categories", norm_series_list),
+    }
+
+    @staticmethod
+    def _catalog_sig(recs: list, cats: Dict[str, str]) -> str:
+        """Odcisk wersji katalogu: pola, od ktorych zaleza wiersze indeksu (tytul, rok, kategoria, jezyk)."""
+        h = hashlib.sha1(repr(sorted(cats.items())).encode("utf-8", "replace"))
+        h.update("\n".join("%s|%s|%s|%s|%s|%s|%s|%s" % (
+            r.get("stream_id"), r.get("series_id"), r.get("name"), r.get("title"), r.get("category_id"),
+            r.get("year"), r.get("releasedate"), r.get("releaseDate")) if isinstance(r, dict) else ""
+            for r in recs).encode("utf-8", "replace"))
+        return "%d:%s" % (len(recs), h.hexdigest())
+
+    def _search_rows(self, tag: str) -> tuple:
+        """(surowy katalog, nazwy kategorii, [[tytul_fold, pozycja, id, category_id, lang_class, rok(, klucz)]]).
+        Indeks na dysku (plplayer|...|search_index) wspolny dla kolejnych otwarc Playera - normalizacja calego
+        katalogu (parse_title dla ~120 tys. pozycji) to ponad minuta na slabym procesorze dekodera, wiec liczona
+        tylko raz na wersje katalogu (zwykle w refresh_library). Watek roboczy."""
+        kind, action, cat_action, norm = self._SEARCH_KINDS[tag]
+        cats = self._cat_names(cat_action, fetch=True)
+        raw = self._call(action)
+        recs = _as_list(raw)
         with self._lock:
             hit = self._index.get(tag)
-        if hit is not None and len(hit[1]) == len(items) and (not items or hit[1][0][1] is items[0]):
-            return hit[1]
-        idx = [(fold(it.get("title_clean") or parse_title(it.get("name"))[0]), it) for it in items]
+        if hit is not None and hit[2] is raw and hit[0] == len(cats):
+            return recs, cats, hit[1]
+        sig = self._catalog_sig(recs, cats)
+        key = self._key("search_index", kind=tag)
+        cache = self.cache
+        rows = None
+        if cache is not None:
+            getter = getattr(cache, "get_with_age", None)
+            got = getter(key)[0] if getter is not None else cache.get(key)
+            # lista [odcisk, wiersz, ...] (nie slownik): DiskCache zapisuje i czyta duza liste kawalkami - jedno
+            # json.loads/dumps kilku MB indeksu trzymaloby GIL i zamrazalo obraz przy otwarciu Playera
+            if isinstance(got, list) and got and got[0] == sig:
+                rows = got[1:]
+        if rows is None:
+            rows = []
+            for pos, rec in enumerate(recs):
+                for it in norm([rec], "", cats):
+                    title = fold(it.get("title_clean") or parse_title(it.get("name"))[0])
+                    row = [title, pos, it["id"], it.get("category_id", ""), it.get("lang_class") or "",
+                           int(it.get("year") or 0)]
+                    tie = fold(it.get("title_clean") or it.get("name"))
+                    if tie != title:            # klucz sortowania search_rank, gdy inny niz tytul
+                        row.append(tie)
+                    rows.append(row)
+            if cache is not None and rows:
+                cache.put(key, [sig] + rows)
+            logger.info("Player: indeks wyszukiwania %s: %d pozycji", tag, len(rows))
         with self._lock:
-            self._index[tag] = (None, idx)
-        return idx
+            self._index[tag] = (len(cats), rows, raw)
+        return recs, cats, rows
 
     def catalog_cached(self) -> bool:
         """Caly katalog filmow i seriali jest juz w pamieci albo na dysku (szukanie bez pobierania)."""
         return self.cached("get_vod_streams") is not None and self.cached("get_series") is not None
+
+    def catalog_known(self) -> bool:
+        """Jak catalog_cached, ale bez wczytywania z dysku (tylko czy plik istnieje) - dla watku GUI:
+        wczytanie katalogu (dziesiatki MB) zamrazalo obraz na sekundy."""
+        keys = (self._key("get_vod_streams"), self._key("get_series"))
+        with self._lock:
+            if all(k in self._mem for k in keys):
+                return True
+        cache = self.cache
+        has = getattr(cache, "has", None)
+        return has is not None and all(has(k) for k in keys)
 
     def warm_search(self) -> None:
         """Watek tla po otwarciu Playera: wczytuje (albo pobiera) caly katalog i indeks tytulow, zanim
         uzytkownik cos wpisze. Bledy tylko w logu - szukanie sprobuje jeszcze raz."""
         try:
             with self._warm:
-                self._title_index("vod", self.all_vod())
-                self._title_index("series", self.all_series())
+                self._search_rows("vod")
+                self._search_rows("series")
             logger.info("Player: katalog do wyszukiwania gotowy")
         except Exception as e:  # noqa: BLE001
             logger.info("Player: rozgrzewka wyszukiwania nieudana: %s", log.mask(str(e)))
@@ -1501,25 +1573,34 @@ class PlayerClient(object):
             return []
         words = q.split()
         with self._warm:                       # trwa rozgrzewka - czekamy na nia zamiast pobierac drugi raz
-            index = self._title_index("vod", self.all_vod()) + self._title_index("series", self.all_series())
+            parts = [(tag,) + self._search_rows(tag) for tag in ("vod", "series")]
         names = {}
         if hidden_category is not None:
             names = {KIND_VOD: self._cat_names("get_vod_categories"),
                      KIND_SERIES: self._cat_names("get_series_categories")}
-        out, seen = [], set()
-        for title, item in index:
-            if q not in title and not all(w in title for w in words):
-                continue
-            key = item_key(item)
-            if key in seen or not lang_filter_match(item, lang_filter):
-                continue
-            cname = names.get(item.get("kind"), {}).get(item.get("category_id"), "") if names else ""
-            if hidden_category is not None and hidden_category(cname):
-                continue
-            seen.add(key)
-            out.append(item)
-        out.sort(key=lambda i: search_rank(i, query))
-        return out[:limit]
+        hits, seen = [], set()
+        for tag, recs, cats, rows in parts:
+            kind = self._SEARCH_KINDS[tag][0]
+            for row in rows:
+                title = row[0]
+                if q not in title and not all(w in title for w in words):
+                    continue
+                key = "%s:%s" % (kind, row[2])
+                if key in seen or not lang_filter_match({"lang_class": row[4]}, lang_filter):
+                    continue
+                cname = names.get(kind, {}).get(row[3], "") if names else ""
+                if hidden_category is not None and hidden_category(cname):
+                    continue
+                seen.add(key)
+                quality = match_quality({"title_clean": title}, query)
+                rank = (quality if quality is not None else 9, {"pl": 0, "": 1, "foreign": 2}.get(row[4], 1),
+                        -row[5], row[6] if len(row) > 6 else title)     # jak search_rank, bez normalizacji
+                hits.append((rank, tag, recs, cats, row))
+        hits.sort(key=lambda h: h[0])
+        out = []
+        for _rank, tag, recs, cats, row in hits[:limit]:   # normalizacja tylko trafien
+            out += self._SEARCH_KINDS[tag][3]([recs[row[1]]], "", cats)
+        return out
 
     # ------------------------------------------------------------ archiwum TV (catch-up)
     def get_archive_channels(self, force: bool = False) -> List[dict]:
@@ -1626,6 +1707,7 @@ class PlaybackController(object):
         self.last_pos = 0
         self.last_dur = 0
         self.finished = False
+        self.seek_pending = False               # czeka skok "Wznow od": pozycje nowego otwarcia nie licza sie
 
     @property
     def current(self) -> dict:
@@ -1636,14 +1718,26 @@ class PlaybackController(object):
         self.last_pos = 0
         self.last_dur = int(self.current.get("duration") or 0)
         self.finished = False
+        self.seek_pending = False
         if self.current.get("kind") == KIND_CATCHUP:
             return                              # archiwum TV: bez ostatnio ogladanych i wznawiania
         self.store.add_recent(self.current)
         self.store.save()
 
+    def expect_seek(self, pos) -> None:
+        """Start od zapamietanej pozycji: do wykonania skoku (seek_done) wyjscie zapisuje te pozycje,
+        a nie 0-5 s swiezo otwartego strumienia (inaczej stop() skasowalby wpis wznowienia)."""
+        p = _to_int(pos) or 0
+        self.seek_pending = p > 0
+        if p > 0:
+            self.last_pos = p
+
+    def seek_done(self) -> None:
+        self.seek_pending = False
+
     def update(self, pos, dur=0) -> None:
         p = _to_int(pos)
-        if p is not None and p >= 0:
+        if p is not None and p >= 0 and not self.seek_pending:
             self.last_pos = p
         d = _to_int(dur)
         if d:

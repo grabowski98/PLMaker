@@ -162,6 +162,7 @@ def _start_one(name: str, options, session) -> bool:
         wu = _mod("webui")
         if not _extras().get("webui_port_enabled", True):   # tylko OpenWebif (/plmaker) - bez wlasnego portu
             wu.stop()
+            wu.sync_pin()                                   # /plmaker z PIN-em z extras.json
             return True
         return bool(wu.start())
     if name == "notify":
@@ -216,6 +217,11 @@ _RUNTIME = ("relay", "webui", "notify", "parental", "recorder")
 
 def start(session=None, options=None, extras=None) -> List[str]:
     """plugin.sessionstart: uruchamia tylko wlaczone funkcje. Zwraca liste uruchomionych (testy/log)."""
+    try:   # plik feedu z 2.1.4-2.1.6 (feed nie istnieje - blad opkg update); modul feed tylko, gdy plik jest
+        if os.path.exists(compat.path("/etc/opkg/plmaker-feed.conf")):
+            _mod("feed").cleanup_unpublished()
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("Feed opkg: %s", log.mask(str(exc)))
     try:
         options = _options(options)
         f = flags(options, extras)
@@ -273,10 +279,15 @@ def apply_changes(before: dict, after: dict, session=None, options=None) -> List
                 run(sync_parental, options)
             else:
                 run(_stop_one, name)
-        elif now and was and name == "webui" and changed(("webui_pin",)) and not changed(("webui_port",)):
-            # sam PIN: bez restartu serwera (ten sam port w Twisted bylby jeszcze zajety)
-            if not run(lambda: _mod("webui").set_pin(after.get("webui_pin") or "")):
-                run(_start_one, name, options, session)
+        elif now and was and name == "webui" and changed(params[name]) and not _webui_restart(before, after, run):
+            # bez stop+start na tym samym porcie: Twisted zwalnia go dopiero w nastepnym obiegu reaktora,
+            # wiec nowy listenTCP konczyl sie "port zajety" (PIN, Pokaz w menu OpenWebif)
+            if after.get("webui_port_enabled", True) is False:
+                run(_start_one, name, options, session)    # tylko /plmaker: stop portu + PIN z extras.json
+            elif changed(("webui_pin",)):
+                run(lambda: _mod("webui").set_pin(after.get("webui_pin") or ""))
+            else:
+                run(lambda: _mod("webui").sync_pin())
         elif now and (not was or changed(params[name])):
             if was and name != "parental":
                 run(_stop_one, name)
@@ -299,6 +310,16 @@ def apply_changes(before: dict, after: dict, session=None, options=None) -> List
 # ---------------------------------------------------------------------------
 # panel WWW w menu OpenWebif (Dodatki)
 # ---------------------------------------------------------------------------
+
+def _webui_restart(before: dict, after: dict, run) -> bool:
+    """Wlaczony panel po zmianie ustawien: restart serwera tylko przy innym porcie albo gdy osobny port nie dziala
+    (wlaczenie "Osobny port panelu"). Inaczej PIN / OpenWebif / wylaczenie portu bez nowego listenTCP."""
+    if after.get("webui_port_enabled", True) is False:
+        return False
+    if before.get("webui_port") != after.get("webui_port"):
+        return True
+    return not run(lambda: _mod("webui").is_running())
+
 
 def owif_wanted(snap: dict) -> bool:
     """Ze snapshot(): panel WWW wlaczony i opcja "Pokaż w menu OpenWebif" (domyslnie tak)."""

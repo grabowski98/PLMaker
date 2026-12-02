@@ -236,3 +236,43 @@ def test_t25_advanced_warning_first_time(gui):
     s4.keySelect()                                            # drugie wejscie w tym samym otwarciu - bez pytania
     assert len(session.opened("MessageBox")) == n_boxes
     assert isinstance(session.top(), ui.PLMakerSetupPage) and session.top() is not s4
+
+
+def test_s11_example_reads_index_once(gui, monkeypatch):
+    """Audyt lens-gui-blocking: strzalki na S11 nie czytaja przy kazdym kroku calego channels_index.json
+    i selection.json w watku GUI (sekunda zamrozenia obrazu na dekoderze) - raz na ekran."""
+    import importlib
+    ui = importlib.import_module("PLMaker.ui")
+    settings.init_config()
+    index = {"channels": [{"raw": "PL| KANAŁ %d HD" % i, "cat": str(i % 5)} for i in range(2000)]}
+    reads, sels = [], []
+    monkeypatch.setattr(settings, "load_channels_index", lambda *a, **k: reads.append(1) or index)
+    real_sel = ui.load_selection
+    monkeypatch.setattr(ui, "load_selection", lambda *a, **k: sels.append(1) or real_sel(*a, **k))
+    s11 = gui.session.open(ui.PLMakerSetupPage, "S11")
+    _goto(s11, "Usuń znaki z początku")
+    for _i in range(5):
+        s11.keyRight()
+        s11._entryChanged()                                   # notifier ConfigList na Enigmie
+    assert s11._currentKey() == "name_strip_start"
+    s11.keyYellow()
+    text = s11["top"].text
+    assert "Przykład z Twojej listy:" in text and "Zmieni się" in text
+    assert len(reads) == 1 and len(sels) <= 1
+
+
+def test_s12_save_keeps_favourite_channels_saved_meanwhile(gui):
+    """Audyt lens-persistence: S12 zapisuje tylko swoje pola ulubionych na swiezo wczytanym selection.json -
+    nie cofa kanalow wybranych w S12a (ani wyboru z S2/aktualizacji) zapisanych po otwarciu S12."""
+    import importlib
+    ui = importlib.import_module("PLMaker.ui")
+    selection = importlib.import_module("PLMaker.selection")
+    settings.init_config()
+    s12 = gui.session.open(ui.PLMakerSetupPage, "S12")
+    s12._selection()                                          # wybor wczytany przy otwarciu ekranu
+    s = selection.load()                                      # S12a zapisuje kanaly w trakcie
+    s.favourites.keys = ["kanal-a", "kanal-b"]
+    selection.save(s)
+    s12.keySave()
+    sel = selection.load()
+    assert sel.favourites.keys == ["kanal-a", "kanal-b"]

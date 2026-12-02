@@ -34,6 +34,8 @@ from .log import get_logger
 
 LOG = get_logger(__name__)
 
+PROGRESS_EVERY = 500    # process_live: co tyle kanalow postep na ekranie (na ARM to sekundy pracy)
+
 __all__ = [
     "QUAL_ANY", "QUAL_TAIL", "TYPO_FIXES", "KEEP_UPPER", "norm", "legacy_snp", "fix_typos",
     "AliasEntry", "AliasDB", "load_aliases", "set_aliases", "detect_quality", "is_marker", "is_ppv",
@@ -2073,8 +2075,8 @@ def _chosen_live(selection, table: _CatTable) -> Tuple[List[str], Dict[str, Any]
 
 
 def process_live(channels, categories=None, options=None, selection=None, overrides=None,
-                 aliases: Optional[AliasDB] = None):
-    """Plany bukietow live.
+                 aliases: Optional[AliasDB] = None, progress: Optional[Callable[[int, int], None]] = None):
+    """Plany bukietow live. progress(zrobione, wszystkie) - postep porzadkowania (uklad wg kategorii dostawcy).
 
     1.1 (UX_SPEC 8): process_live(channels, categories, options, selection, overrides)
         -> (plany, statystyki, wpisy indeksu kanalow 6.3). categories = [(id, nazwa)] w kolejnosci
@@ -2095,7 +2097,18 @@ def process_live(channels, categories=None, options=None, selection=None, overri
     chans = [ch for ch in (channels or []) if isinstance(ch, Channel) and ch.source_kind == KIND_LIVE]
     if _opt(options, "bouquet_layout", "provider") == "thematic":
         return _live_thematic(chans, table, options, selection, overrides, aliases)
-    return _live_provider(chans, table, options, selection, overrides, aliases)
+    return _live_provider(chans, table, options, selection, overrides, aliases, progress)
+
+
+def _tick(progress, done: int, total: int) -> None:
+    """Postep co PROGRESS_EVERY pozycji. Bez time.sleep(0): czesty dobrowolny zwrot GIL odbiera go watkowi
+    GUI (czeka on wtedy kolejne 5 ms) - zmierzone; petla Pythona i tak oddaje GIL co sys.getswitchinterval()."""
+    if progress is None or done % PROGRESS_EVERY:
+        return
+    try:
+        progress(done, total)
+    except Exception:  # noqa: BLE001 - postep nie moze przerwac porzadkowania
+        pass
 
 
 def _new_stats() -> Dict[str, Any]:
@@ -2103,7 +2116,7 @@ def _new_stats() -> Dict[str, Any]:
 
 
 def _live_provider(chans: List[Channel], table: _CatTable, options, selection, overrides,
-                   aliases: AliasDB):
+                   aliases: AliasDB, progress=None):
     stats = _new_stats()
     prepared = _prepare_overrides(overrides) if overrides else {}
     autoclean = bool(_opt(options, "name_autoclean", True))
@@ -2123,6 +2136,7 @@ def _live_provider(chans: List[Channel], table: _CatTable, options, selection, o
     counts = {}  # type: Dict[str, int]
     for ch in chans:
         stats["live_in"] += 1
+        _tick(progress, stats["live_in"], len(chans))
         cid = table.resolve(ch)
         it = _annotate(ch, cid, options, aliases, autoclean, only_pl, extra, adult_skip)
         if it is None:

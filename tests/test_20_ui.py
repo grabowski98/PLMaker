@@ -397,15 +397,190 @@ def test_foreign_entry_in_main_menu_and_backups(gui, backend):
     assert isinstance(s.top(), ui.foreign_checklist_class())
 
 
+# ------------------------------------------------------------------ audyt ui-2: porzadki w tle i pod blokada
+
+def test_foreign_list_read_in_thread(gui, backend, monkeypatch):
+    from PLMaker import compat
+    threaded = []
+    orig = compat.run_in_thread
+
+    def spy(fn, *a, **k):
+        threaded.append(getattr(fn, "__name__", "?"))
+        return orig(fn, *a, **k)
+
+    monkeypatch.setattr(compat, "run_in_thread", spy)
+    ui, menu = _menu(gui)
+    _open_cleanup(gui, menu)
+    assert threaded == ["foreign_bouquets"] and backend["list"] == [False]
+
+
+def test_foreign_list_closed_owner_opens_nothing(gui, backend, monkeypatch):
+    from PLMaker import compat
+    pending = []
+    monkeypatch.setattr(compat, "run_in_thread", lambda fn, *a, **k: pending.append((fn, k)))
+    ui = _ui()
+    outcome = []
+    owner = ui.as_owner(gui.session)
+    ui.foreign_cleanup_flow(owner, outcome.append)
+    owner._closedFlag = True                                 # ekran zamkniety w trakcie odczytu
+    fn, k = pending[0]
+    k["on_done"](fn())
+    assert outcome == ["cancelled"] and gui.session.top() is None
+
+
+def test_foreign_delete_under_worker_lock_and_reload_in_on_done(gui, monkeypatch):
+    ui = _ui()
+    from PLMaker import bouquet, worker
+    seen = []
+
+    def delete(files, backup_tag, reload=True):
+        seen.append(("delete", worker.get_worker().is_running(), reload))
+        return "/etc/enigma2/plmaker/backup/x-porzadki"
+
+    monkeypatch.setattr(bouquet, "list_all_bouquets",
+                        lambda include_dvb=False: [dict(b) for b in BQS if include_dvb or b["is_iptv_only"]])
+    monkeypatch.setattr(bouquet, "delete_bouquets", delete)
+    monkeypatch.setattr(bouquet, "reload_enigma", lambda: seen.append(("reload", worker.get_worker().is_running())))
+    ui, menu = _menu(gui)
+    s = gui.session
+    scr = _open_cleanup(gui, menu)
+    scr._act_yellow()
+    scr._act_green()
+    s.top().keyApply()
+    s.answer(True)
+    assert seen == [("delete", True, False), ("reload", False)]
+    assert "Kopia zapasowa: /etc/enigma2/plmaker/backup/x-porzadki" in dialog_text(s.top())
+
+
+def test_foreign_delete_busy_worker_does_not_delete(gui, backend):
+    ui, menu = _menu(gui)
+    from PLMaker import worker
+    s = gui.session
+    scr = _open_cleanup(gui, menu)
+    scr._act_yellow()
+    scr._act_green()
+    s.top().keyApply()
+    w = worker.get_worker()
+    w._lock.acquire()                     # aktualizacja ruszyla w trakcie podgladu/pytania
+    try:
+        s.answer(True)
+        assert backend["delete"] == []
+        assert "Trwa aktualizacja" in dialog_text(s.top())
+    finally:
+        w._lock.release()
+
+
+# ------------------------------------------------------------------ audyt ui-2: kreator, krok 1
+
+LINK_XT = TEST_BASE + "/get.php?username=%s&password=%s&type=m3u_plus" % (TEST_USER, TEST_PASS)
+
+
+def _wizard_step1(gui, monkeypatch, src=None):
+    uw = importlib.import_module("PLMaker.ui_wizard")
+    from PLMaker import settings
+    monkeypatch.setattr(uw, "_first_link_file", lambda: None)
+    if src is not None:
+        settings.save_source(src)
+    uw.Wizard(gui.session).start()
+    scr = gui.session.top()
+    assert isinstance(scr, uw.WizardLinkStep)
+    return uw, scr
+
+
+def _openatv_keytext(monkeypatch, uw):
+    """Natywne keySelect/keyText z openATV 7.3-8.0: klawiatura z getCurrentValue(), po OK setValue bez porownania."""
+    def keyText(self):
+        def cb(text=None):
+            if text is not None:
+                self["config"].getCurrent()[1].value = text
+        self.session.openWithCallback(cb, sys.modules["Screens.VirtualKeyBoard"].VirtualKeyBoard,
+                                      title="", text=str(self.getCurrentValue()))
+
+    monkeypatch.setattr(uw.ConfigListScreen, "keyText", keyText, raising=False)
+    monkeypatch.setattr(uw.ConfigListScreen, "keySelect", keyText, raising=False)
+
+
+@pytest.mark.parametrize("key", ["keySelect", "keyText"])
+def test_wizard_ok_on_link_opens_keyboard_with_real_link(gui, monkeypatch, key):
+    from PLMaker import settings
+    uw, scr = _wizard_step1(gui, monkeypatch, SourceConfig(link=LINK_XT, name="example.invalid"))
+    _openatv_keytext(monkeypatch, uw)
+    scr["config"].index = 0
+    getattr(scr, key)()
+    kb = gui.session.top()
+    assert dialog_kind(kb) == "VirtualKeyBoard" and kb.fs_args[1]["text"] == LINK_XT
+    gui.session.answer(kb.fs_args[1]["text"])               # OK w klawiaturze bez zmian
+    assert scr.source().link == LINK_XT
+    assert "***" in scr.getCurrentValue()                    # wyswietlacz LCD dalej zamaskowany
+    assert settings.load_source().link == LINK_XT
+
+
+def test_wizard_ok_on_login_and_password_uses_real_values(gui, monkeypatch):
+    uw, scr = _wizard_step1(gui, monkeypatch, SourceConfig(link=TEST_BASE, username=TEST_USER, password=TEST_PASS,
+                                                           name="example.invalid"))
+    _openatv_keytext(monkeypatch, uw)
+    labels = [e[0] for e in scr["config"].list]
+    assert labels == ["Link do listy", "Login", "Hasło"]
+    scr["config"].index = 1
+    scr.keySelect()
+    assert gui.session.top().fs_args[1]["text"] == TEST_USER
+    gui.session.answer(" %s " % TEST_USER)
+    scr["config"].index = 2
+    scr.keyText()
+    assert gui.session.top().fs_args[1]["text"] == TEST_PASS
+    gui.session.answer(TEST_PASS + " ")                     # haslo bez obcinania spacji
+    src = scr.source()
+    assert (src.username, src.password) == (TEST_USER, TEST_PASS + " ")
+
+
+def test_wizard_abort_step1_saves_link(gui, monkeypatch):
+    from PLMaker import settings
+    uw, scr = _wizard_step1(gui, monkeypatch)
+    assert settings.load_source().link == ""
+    scr._link.value = LINK_XT
+    scr._abort()
+    assert dialog_text(gui.session.top()) == uw.ABORT_TEXT
+    gui.session.answer(True)
+    assert settings.load_source().link == LINK_XT
+    assert gui.session.top() is None
+
+
+def test_wizard_abort_step1_without_link_promises_nothing(gui, monkeypatch):
+    from PLMaker import settings
+    uw, scr = _wizard_step1(gui, monkeypatch)
+    scr._link.value = "nie-link"
+    scr._abort()
+    text = dialog_text(gui.session.top())
+    assert "zapamiętany" not in text and text == uw.ABORT_NO_LINK_TEXT
+    gui.session.answer(True)
+    assert settings.load_source().link == "" and gui.session.top() is None
+
+
+def test_wizard_abort_step1_save_error_keeps_screen(gui, monkeypatch):
+    from PLMaker import settings
+    uw, scr = _wizard_step1(gui, monkeypatch)
+
+    def boom(src):
+        raise OSError("brak miejsca")
+
+    monkeypatch.setattr(settings, "save_source", boom)
+    scr._link.value = LINK_XT
+    scr._abort()
+    gui.session.answer(True)
+    assert "Nie udało się zapisać linku" in dialog_text(gui.session.top())
+    gui.session.answer()
+    assert gui.session.top() is scr and not scr._busy
+
+
 # ------------------------------------------------------------------ wersja 2.0.0 i pakiet
 
 def test_version_21():
     """Wydanie 2.1.0: nowsze niz 2.0.x; wersja w control zgodna z __version__."""
     from PLMaker import __version__, updater
-    assert __version__ == "2.1.6"
+    assert __version__ == "2.1.7"
     assert updater.compare_versions(__version__, "2.0.3") == 1
     with open(os.path.join(ROOT, "packaging", "CONTROL", "control"), encoding="utf-8") as f:
-        assert re.search(r"(?m)^Version: 2\.1\.6$", f.read())
+        assert re.search(r"(?m)^Version: 2\.1\.7$", f.read())
 
 
 def _build_mod():

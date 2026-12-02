@@ -66,7 +66,14 @@ def test_dead_detection_present_absent_non_iptv_empty(e2root):
     assert startup.check_startup_service(_cfg(DEAD)) == [("startupservice", DEAD)]
     assert startup.check_startup_service(_cfg(DVB)) == []                    # kanal z tunera - nie ruszamy
     assert startup.check_startup_service(_cfg("")) == []
-    assert startup.check_startup_service(_cfg("", standby=DEAD)) == [("startupservice_onstandby", DEAD)]
+    assert startup.check_startup_service(_cfg(DEAD, standby=True)) == [("startupservice", DEAD)]
+
+
+def test_onstandby_flag_is_not_a_channel(e2root):
+    # OpenATV: startupservice_onstandby = ConfigYesNo ("takze po wybudzeniu"), nie referencja kanalu
+    _bouquets(e2root)
+    lines = startup.status_lines(_cfg(DEAD, standby=True))
+    assert not [ln for ln in lines if "bez nazwy" in ln or "po wybudzeniu" in ln]
 
 
 def test_dead_detection_reads_radio_bouquets(e2root):
@@ -84,10 +91,10 @@ def test_normalize_ref_ignores_type_name_and_encoding():
 # ---------------------------------------------------------------- czyszczenie
 
 def test_clear_sets_empty_and_saves_configfile(fake_enigma):
-    cfg, cf = _cfg(DEAD, standby=DEAD), CfgFile()
-    assert startup.clear_startup_service(cfg, cf) == ["startupservice", "startupservice_onstandby"]
+    cfg, cf = _cfg(DEAD, standby=True), CfgFile()
+    assert startup.clear_startup_service(cfg, cf) == ["startupservice"]
     assert cfg.servicelist.startupservice.value == "" and cfg.servicelist.startupservice.saved == 1
-    assert cfg.servicelist.startupservice_onstandby.value == ""
+    assert cfg.servicelist.startupservice_onstandby.value is False      # ConfigYesNo - bool, nie ""
     assert cf.saves == 1
     assert startup.clear_startup_service(cfg, cf) == [] and cf.saves == 1   # juz pusty - bez zapisu
 

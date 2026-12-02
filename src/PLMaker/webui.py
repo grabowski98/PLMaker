@@ -501,7 +501,11 @@ def main_page(sess: dict, status: dict, masked: dict, base: str = "") -> str:
     flash = sess.pop("flash", None)
     parts = ['<h1>PLMaker %s</h1>' % _e(status.get("version"))]
     if flash:
-        parts.append('<div class="msg %s">%s</div>' % ("ok" if flash[0] else "err", _e(notify_ext.sanitize(flash[1]))))
+        txt = _e(notify_ext.sanitize(flash[1]))
+        if len(flash) > 2 and flash[2]:
+            # swiezy token API poza sanitize: load_extras (OpenWebif, tick powiadomien) rejestruje go juz jako sekret
+            txt += ' <code>%s</code>' % _e(flash[2])
+        parts.append('<div class="msg %s">%s</div>' % ("ok" if flash[0] else "err", txt))
     with _jobs_lock:
         jobs = dict((k, dict(v)) for k, v in _jobs.items() if v)
     for name in ("update", "test"):
@@ -578,7 +582,8 @@ class Panel(object):
         self._lock = threading.Lock()
         self.sessions = {}       # type: Dict[str, dict]
         self.pin = pin if pin and valid_pin(pin) else new_pin()
-        self.closed = False      # panel wylaczony: otwarte polaczenia keep-alive dostaja 503
+        self.fixed = False       # True = staly PIN z extras.json (nie losowy)
+        self.closed = False     # panel wylaczony: otwarte polaczenia keep-alive dostaja 503
 
     # --- sesje
     def _new_session(self) -> str:
@@ -719,11 +724,11 @@ class Panel(object):
             masked = {}
         return Response(200, main_page(sess, collect_status(self.clock()), masked, self.base))
 
-    def _flash(self, sess: dict, ok: bool, text: str) -> Response:
+    def _flash(self, sess: dict, ok: bool, text: str, extra: str = "") -> Response:
         with self._lock:
             s = self.sessions.get(sess.get("sid", ""))
             if s is not None:
-                s["flash"] = (bool(ok), text)
+                s["flash"] = (bool(ok), text, extra) if extra else (bool(ok), text)
         return _redirect(self._home())
 
     def _action(self, path: str, req: Request, sess: dict) -> Response:
@@ -744,7 +749,7 @@ class Panel(object):
             tok = secrets.token_urlsafe(24)
             notify_ext.save_extras({"api_token": tok})
             _log.info("Panel WWW: wygenerowano nowy token API")
-            return self._flash(sess, True, "Nowy token API (zapisz go teraz, nie zostanie pokazany ponownie): " + tok)
+            return self._flash(sess, True, "Nowy token API (zapisz go teraz, nie zostanie pokazany ponownie):", tok)
         if path == "/notify-test":
             n = notify_ext.send_test()
             return self._flash(sess, bool(n), "Wysłano powiadomienie testowe." if n else
@@ -920,7 +925,10 @@ def start(port: Optional[int] = None, interface: str = "", pin: Optional[str] = 
             return _server["port"]
     stop()
     owp = _owif.get("panel")
-    panel = Panel(pin or cfg.get("webui_pin") or (owp.pin if owp is not None else None))
+    fixed = pin if valid_pin(pin) else configured_pin(cfg)
+    # losowy PIN wspolny z OpenWebif - ale nie stary staly (po wyczyszczeniu pola mialby zostac losowy)
+    panel = Panel(fixed or (owp.pin if owp is not None and not owp.fixed else None))
+    panel.fixed = bool(fixed)
     if use_twisted is None:
         use_twisted = _have_twisted() and compat.IS_ENIGMA
     try:
@@ -930,7 +938,8 @@ def start(port: Optional[int] = None, interface: str = "", pin: Optional[str] = 
         return 0
     with _server_lock:
         _server.update(kind="twisted" if use_twisted else "stdlib", port=real, handle=handle, panel=panel)
-    notify_ext.install_watchdog_hook()                # licznik wznowien obrazu dla statusu
+    _share_pin(panel.pin, panel.fixed)                # /plmaker z tym samym PIN-em co osobny port
+    notify_ext.install_watchdog_hook()               # licznik wznowien obrazu dla statusu
     _log.info("Panel WWW uruchomiony na porcie %d", real)
     return real
 
@@ -974,28 +983,76 @@ def current_port() -> Optional[int]:
 
 def current_pin() -> str:
     p = _server["panel"] or _owif.get("panel")
+    if p is None and _owif.get("registered"):
+        p = owif_panel()                  # /plmaker przed pierwszym wejsciem z telefonu - PIN juz ustalony
     return p.pin if p is not None else ""
+
+
+def configured_pin(cfg: Optional[dict] = None) -> str:
+    """Staly PIN z extras.json (jedyne zrodlo prawdy dla obu wejsc). "" = brak albo niepoprawny (losowy)."""
+    cfg = notify_ext.load_extras() if cfg is None else cfg
+    pin = str(cfg.get("webui_pin") or "").strip()
+    if pin and not valid_pin(pin):
+        _log.warning("Panel WWW: staly PIN w extras.json nie ma 6 cyfr - uzywam losowego")
+        return ""
+    return pin
+
+
+def _panels() -> List[Panel]:
+    return [p for p in (_server["panel"], _owif.get("panel")) if p is not None]
+
+
+def _apply_pin(panels, pin: str, fixed: bool) -> None:
+    for p in panels:
+        if p.pin != pin or p.fixed != fixed:
+            p.pin, p.fixed = pin, fixed
+            p.logout_all()
+
+
+def _share_pin(pin: str, fixed: bool) -> None:
+    """Panel /plmaker (jesli juz jest) dostaje PIN osobnego portu."""
+    owp = _owif.get("panel")
+    if owp is not None:
+        _apply_pin([owp], pin, fixed)
 
 
 def set_pin(pin: str) -> bool:
     """Staly PIN z ustawien bez restartu serwera (Twisted zwalnia port dopiero w nastepnym obiegu reaktora,
-    wiec stop+start na tym samym porcie konczyl sie "port zajety"). Pusty PIN = nowy losowy. Wylogowuje."""
-    p = _server["panel"]
-    if p is None:
-        return False
-    p.pin = pin if pin and valid_pin(pin) else new_pin()
-    p.logout_all()
-    return True
+    wiec stop+start na tym samym porcie konczyl sie "port zajety"). Pusty PIN = nowy losowy. Wylogowuje.
+    Dotyczy obu wejsc (osobny port i /plmaker). False = osobny port nie dziala (trzeba go uruchomic)."""
+    panels = _panels()
+    pin = str(pin or "").strip()
+    fixed = valid_pin(pin)
+    new = pin if fixed else new_pin()
+    for p in panels:
+        p.pin, p.fixed = new, fixed
+        p.logout_all()
+    return _server["panel"] is not None
+
+
+def sync_pin() -> None:
+    """PIN z extras.json na oba wejscia (po zmianie ustawien); losowy PIN zostaje, chyba ze byl staly."""
+    panels = _panels()
+    fixed = configured_pin()
+    if fixed:
+        _apply_pin(panels, fixed, True)
+        return
+    stale = [p for p in panels if p.fixed]
+    if stale:
+        rnd = next((p.pin for p in panels if not p.fixed), None) or new_pin()
+        _apply_pin(stale, rnd, False)
 
 
 def new_session_pin() -> str:
-    """Nowy losowy PIN (np. przycisk na TV) - wylogowuje wszystkie sesje (osobny port i OpenWebif)."""
-    panels = [p for p in (_server["panel"], _owif.get("panel")) if p is not None]
+    """Nowy losowy PIN (np. przycisk na TV) - wylogowuje wszystkie sesje (osobny port i OpenWebif).
+    Przy stalym PIN-ie z ustawien tylko wylogowuje - PIN zostaje (zmienia sie go w ustawieniach)."""
+    panels = _panels()
     if not panels:
         return ""
-    pin = new_pin()
+    fixed = configured_pin()
+    pin = fixed or new_pin()
     for p in panels:
-        p.pin = pin
+        p.pin, p.fixed = pin, bool(fixed)
         p.logout_all()
     return pin
 
@@ -1012,8 +1069,9 @@ def owif_panel() -> Panel:
         p = _owif.get("panel")
         if p is None:
             sp = _server["panel"]
-            pin = sp.pin if sp is not None else (notify_ext.load_extras().get("webui_pin") or None)
-            p = Panel(pin, base=OWIF_BASE)
+            fixed = configured_pin()
+            p = Panel(fixed or (sp.pin if sp is not None else None), base=OWIF_BASE)
+            p.fixed = bool(fixed)
             _owif["panel"] = p
         return p
 
@@ -1057,9 +1115,10 @@ def pin_text() -> str:
         where.append("http://%s:%d" % (local_ip(), current_port() or DEFAULT_PORT))
     if _owif.get("registered") and owif_active():
         where.append("http://%s%s  (OpenWebif → Dodatki → PLMaker)" % (local_ip(), OWIF_BASE))
-    return ("PLMaker – panel WWW na telefonie\n\nWejdź w przeglądarce telefonu na:\n%s\n\nPIN: %s\n\n"
+    p = _server["panel"] or _owif.get("panel")
+    return ("PLMaker – panel WWW na telefonie\n\nWejdź w przeglądarce telefonu na:\n%s\n\nPIN: %s%s\n\n"
             "(adres i PIN znajdziesz też w: Ustawienia → Zaawansowane → Funkcje eksperymentalne → Panel WWW)"
-            % ("\n".join(where), current_pin()))
+            % ("\n".join(where), current_pin(), " (stały, z ustawień)" if p is not None and p.fixed else ""))
 
 
 def show_pin_on_tv(timeout: int = 90) -> None:

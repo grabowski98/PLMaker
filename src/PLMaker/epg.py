@@ -64,7 +64,8 @@ MAX_INDEX_CHANNELS = 20000
 CANDIDATES_FILE = "epg_candidates.json"      # w DATA_DIR: id + nazwy kanalow XMLTV (reczne przypisanie)
 CANDIDATES_VERSION = 1
 MAX_CANDIDATE_NAMES = 4                      # tyle nazw wyswietlanych na kanal XMLTV zapamietujemy
-MAX_MISSING = 200                            # limit nazw "kanaly bez programu" w state.json
+MAX_MISSING = 5000                           # limit nazw "kanaly bez programu" w state.json (INFO kanalu
+                                             # szuka nazwy w pelnej liscie; ekrany pokrycia tna do 200)
 MANUAL_KEY = "manual"                        # znacznik przypisania recznego (statystyki, indeks kanalow)
 _TRAIL_DIGITS = re.compile(r"(\d+)$")
 _XML_DECL = re.compile(r"^\s*(﻿)?<\?xml[^>]*\?>")
@@ -491,6 +492,7 @@ def map_channels(channels: List[Channel], aliases, options, indexes: Dict[str, D
         src = _source_by_key(skey)
         keys = sorted(index)
         count = 0
+        earlier = sum(1 for ch in eligible if id(ch) in covered)
         for ch in eligible:
             if id(ch) in covered:
                 if id(ch) not in manual_set:
@@ -524,7 +526,9 @@ def map_channels(channels: List[Channel], aliases, options, indexes: Dict[str, D
             else:
                 ch.epg_ids.pop(skey, None)
         counts[skey] = count
-        LOG.info("EPG %s: zmapowano %d z %d kanalow", skey, count, len(eligible))
+        # zrodlo dalsze szuka tylko kanalow bez programu z wczesniejszych zrodel - 0 tutaj to nie awaria
+        LOG.info("EPG %s: zmapowano %d z %d kanalow (juz z wczesniejszych zrodel/recznie: %d, szukano: %d)",
+                 skey, count, len(eligible), earlier, len(eligible) - earlier)
     for ch in eligible:
         try:
             ch.epg_manual = id(ch) in manual_set       # dla indeksu kanalow / INFO (S3)
@@ -544,16 +548,45 @@ def epg_status(ch: Channel) -> Tuple[str, str, str]:
     return "", "", (MANUAL_KEY if getattr(ch, "epg_manual", False) else "none")
 
 
+# kanaly, dla ktorych zrodla XMLTV z zalozenia nie maja programu: petle 24/7, VOD, strumienie muzyczne,
+# kanaly wydarzen - w pokryciu liczone osobno od "nie dopasowano" (nie sa falszywym alarmem)
+# (bez "WYDARZENIA"/"LIVE"/"NOW" w nazwie - to tez zwykle kanaly: Wydarzenia 24, Canal+ Now, MTV Live)
+_NO_EPG_NAME = re.compile(r"(?<![A-Z0-9])(?:24\s*/\s*7|VOD|VEVO|DANCE\s*TV|UEFA|PDC|TNT|PPV|EVENTS?)(?![A-Z0-9])")
+
+
+def no_epg_by_design(ch: Channel) -> bool:
+    """True dla kanalu bez programu z zalozenia (24/7, VOD, Vevo/Dance TV, wydarzenia) albo recznie ustawionego
+    "Bez programu TV". Dotyczy tylko kanalow bez dopasowania - nie zmienia mapowania."""
+    if ch.epg_ids:
+        return False
+    if getattr(ch, "epg_manual", False):
+        return True
+    names = [n for n in (ch.name, ch.clean_name) if n]
+    if any(_NO_EPG_NAME.search(n.upper()) for n in names) or _NO_EPG_NAME.search((ch.group or "").upper()):
+        return True
+    try:
+        from .cleaner import is_ppv_like_category
+    except ImportError:
+        return False
+    return is_ppv_like_category(ch.group or "")
+
+
 def coverage(channels: Iterable[Channel], max_missing: int = MAX_MISSING) -> dict:
     """Pokrycie programem TV (state.json 'epg_coverage', UX_SPEC 6.4): kanaly TV (bez radia, PPV,
-    NO EVENT) liczone raz na ref. by_source = zrodlo, z ktorego kanal ma program (pierwszenstwo)."""
+    NO EVENT) liczone raz na ref. by_source = zrodlo, z ktorego kanal ma program (pierwszenstwo).
+    missing = nie dopasowano; expected / expected_names = bez programu z zalozenia (no_epg_by_design)."""
     seen = set()
-    total = matched = 0
+    total = matched = expected = 0
     by_source: Dict[str, int] = dict((s.key, 0) for s in EPG_SOURCES)
     by_source[PROVIDER_KEY] = 0
     missing: List[str] = []
+    expected_names: List[str] = []
+    seen_missing: set = set()
+    seen_expected: set = set()   # zbiory zamiast "name not in dest" - lista ma tysiace nazw (O(n^2) na ARM)
     for ch in channels:
-        if ch.source_kind != KIND_LIVE or ch.is_radio or ch.is_ppv or ch.is_no_event or ch.ref is None:
+        # §17.8: kanal z ref_from ma program dawcy - pomijany jak w map_channels (nie "brak programu")
+        if ch.source_kind != KIND_LIVE or ch.is_radio or ch.is_ppv or ch.is_no_event or ch.ref is None \
+                or getattr(ch, "ref_from", ""):
             continue
         key = ch.ref.base()
         if key in seen:
@@ -566,10 +599,17 @@ def coverage(channels: Iterable[Channel], max_missing: int = MAX_MISSING) -> dic
             by_source[skey] = by_source.get(skey, 0) + 1
         else:
             name = log.mask(ch.clean_name or ch.name or "")
-            if name and name not in missing and len(missing) < max_missing:
-                missing.append(name)
+            dest, seen_d = missing, seen_missing
+            if no_epg_by_design(ch):
+                expected += 1
+                dest, seen_d = expected_names, seen_expected
+            if name and name not in seen_d and len(dest) < max_missing:
+                seen_d.add(name)
+                dest.append(name)
     missing.sort(key=lambda n: n.lower())
-    return {"matched": matched, "total": total, "by_source": by_source, "missing": missing}
+    expected_names.sort(key=lambda n: n.lower())
+    return {"matched": matched, "total": total, "by_source": by_source, "missing": missing,
+            "expected": expected, "expected_names": expected_names}
 
 
 # ---------------------------------------------------------------- kandydaci do recznego przypisania
@@ -858,6 +898,37 @@ def sources_deselected() -> bool:
     return not any(isinstance(s, str) and s.startswith(DESCRIPTION_PREFIX) for s in conf.get("sources") or [])
 
 
+def mapped_refs() -> set:
+    """Refy kanalow z plikow plmaker.*.channels.xml na dysku (to, dla czego EPGImport zapisze program)."""
+    d = compat.path(compat.EPGIMPORT_DIR)
+    out = set()
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return out
+    for name in names:
+        if not (name.startswith("plmaker.") and name.endswith(".channels.xml")):
+            continue
+        try:
+            root = ET.parse(os.path.join(d, name)).getroot()
+        except (OSError, ET.ParseError):
+            continue
+        for el in root.iter("channel"):
+            ref = (el.text or "").strip()
+            if ref:
+                out.add(ref)
+    return out
+
+
+def sample_mapped_refs(limit: int = 8) -> List[str]:
+    """Kilka refow rozlozonych po calej liscie (sprawdzenie cache EPG po starcie)."""
+    refs = sorted(mapped_refs())
+    if len(refs) <= limit:
+        return refs
+    step = len(refs) / float(limit)
+    return [refs[int(i * step)] for i in range(limit)]
+
+
 def pending_changes(channels: List[Channel], options, source) -> bool:
     """True gdy write_files zmienilby pliki EPG (do decyzji o kopii zapasowej przed zapisem)."""
     sources = active_sources(options, source)
@@ -918,9 +989,48 @@ def _start_epgimport(epgplugin, EPGConfig, session) -> str:
     return _run_import_direct(epgplugin, EPGConfig, session)
 
 
-def trigger_import() -> bool:
+RETRY_POLL_S = 30
+RETRY_MAX_POLLS = 240            # 2 h czekania na koniec trwajacego importu
+_retry = {"timer": None, "polls": 0}
+
+
+def _queue_retry() -> None:
+    """Jeden ponowny import po zakonczeniu trwajacego (sprawdzane co 30 s, watek GUI)."""
+    _retry["polls"] = 0
+    if _retry["timer"] is None:
+        _retry["timer"] = compat.new_timer(_retry_tick)
+    try:
+        if not _retry["timer"].isActive():
+            _retry["timer"].start(RETRY_POLL_S * 1000, False)
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("EPG: nie udalo sie zaplanowac ponowienia importu: %s", exc.__class__.__name__)
+
+
+def _retry_tick() -> None:
+    _retry["polls"] += 1
+    running, _text = import_status()
+    if running and _retry["polls"] < RETRY_MAX_POLLS:
+        return
+    try:
+        _retry["timer"].stop()
+    except Exception:  # noqa: BLE001
+        pass
+    if not running:
+        LOG.info("EPG: poprzedni import zakonczony - uruchamiam ponowny dla nowych kanalow")
+        trigger_import()
+
+
+def trigger_import(retry_if_running: bool = True) -> bool:
     """Uruchamia import EPGImport (TYLKO watek GUI). False gdy brak pluginu, sesji lub import juz trwa.
+    retry_if_running: po zmianie channels.xml ponow import po trwajacym; False = samo "pobierz teraz"
+    (trwajacy import wystarczy, bez drugiego pelnego przebiegu).
     Nigdy nie rzuca wyjatku (blad cudzego pluginu nie moze wywrocic GUI)."""
+    if not compat.in_gui_thread():
+        # eTimer (ponowienie) i gniazda EPGImport tylko w watku GUI - przekazanie do petli Enigmy
+        fn = trigger_import if retry_if_running else (lambda: trigger_import(False))
+        if compat.call_in_gui(fn):
+            LOG.info("EPG: import zlecony z watku roboczego - przekazany do watku GUI")
+        return False
     if compat.is_shutting_down():          # EPGImport otwiera gniazda Twisted - nie w trakcie zamykania
         LOG.info("EPG: zamykanie Enigmy - import EPG pominiety")
         return False
@@ -943,7 +1053,12 @@ def trigger_import() -> bool:
     try:
         running = getattr(epgplugin, "epgimport", None)
         if running is not None and running.isImportRunning():
-            LOG.info("EPG: import EPGImport juz trwa - nie uruchamiam drugi raz")
+            if not retry_if_running:
+                LOG.info("EPG: import EPGImport juz trwa - bez ponowienia")
+                return False
+            # trwajacy import ma stare channels.xml - nowe kanaly dostana EPG dopiero z kolejnego
+            LOG.info("EPG: import EPGImport juz trwa - ponowie po jego zakonczeniu")
+            _queue_retry()
             return False
         if EPGConfig is not None:
             EPGConfig.channelCache = {}     # nowe refy w channels.xml - wymus ponowne wczytanie
@@ -959,6 +1074,16 @@ def trigger_import() -> bool:
         return False
     LOG.info("EPG: uruchomiono import EPGImport przez %s", how)
     return True
+
+
+def import_sources_left():
+    """Ile zrodel EPGImport czeka jeszcze w kolejce (bez biezacego); None = nie wiadomo."""
+    try:
+        from Plugins.Extensions.EPGImport import plugin as epgplugin  # type: ignore
+        left = getattr(getattr(epgplugin, "epgimport", None), "sources", None)
+        return len(left) if isinstance(left, list) else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def import_status():

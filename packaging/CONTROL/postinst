@@ -17,8 +17,9 @@ if [ -d "$OLD" ] && [ ! -e "$NEW" ]; then
 	echo "PLMaker: skopiowano dane z $OLD (stary katalog mozna usunac recznie)"
 fi
 mkdir -p "$NEW" && chmod 700 "$NEW"
-if [ -f "$NEW/sources.json" ]; then
-	chmod 600 "$NEW/sources.json"
-fi
+for f in sources.json extras.json; do
+	# sekrety (link, staly PIN panelu, tokeny) - takze po kopii /etc/enigma2 z innego obrazu
+	[ -f "$NEW/$f" ] && chmod 600 "$NEW/$f"
+done
 echo "Uruchom PLMaker z menu Wtyczki (bez restartu GUI pojawi sie po odswiezeniu listy wtyczek)"
 exit 0

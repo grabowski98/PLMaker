@@ -3,9 +3,11 @@
 # Licencja: GPL-2.0-or-later
 # Copyright (C) 2026 Grabowski98
 #
-# 10 s odczytu strumienia (biezacy kanal IPTV albo film z "Kontynuuj ogladanie") przez dlawik panelu
-# (provider._panel_call), bez dekodowania. Wynik: Mbit/s i porownanie z tym, czego potrzebuje SD/HD/FHD/4K.
-# Konto na 1 polaczenie: na czas testu grany kanal IPTV jest zatrzymywany, a potem wlaczany z powrotem.
+# 10 s odczytu strumienia (film z "Kontynuuj ogladanie") przez dlawik panelu (provider._panel_call), bez
+# dekodowania. Wynik: Mbit/s i porownanie z tym, czego potrzebuje SD/HD/FHD/4K. Kanalu na zywo nie mierzymy:
+# serwer wysyla go w tempie obrazu (bitrate kanalu, nie przepustowosc), a m3u8 to sama playlista.
+# Konto na 1 polaczenie: na czas testu grany kanal IPTV jest zatrzymywany, a potem wlaczany z powrotem
+# (kanal przez przekaznik: przekaznik od razu zwalnia polaczenie do dostawcy).
 # Adres strumienia ma login i haslo - nigdy do logu ani do wyniku.
 from __future__ import annotations
 
@@ -22,14 +24,18 @@ MAX_BYTES = 64 * 1024 * 1024          # 64 MB = ~51 Mbit/s przez 10 s; szybciej 
 # potrzebna przepustowosc (Mbit/s) z zapasem na wahania: typowe bitrate'y IPTV H.264/H.265
 NEEDS = (("SD", 2.5), ("HD", 5.0), ("FHD", 8.0), ("4K", 25.0))
 BORDER = 0.8                          # 80-100% potrzeb = "na granicy"
+MIN_BYTES = 256 * 1024                # mniej = nie ma czego mierzyc (np. playlista m3u8 zamiast obrazu)
+MIN_SECONDS = 1.0                     # krocej (i bez MAX_BYTES) = przypadkowa liczba, nie predkosc
 
 TITLE = "Test prędkości serwera"
-INTRO = ("Pobieramy 10 s obrazu z serwera dostawcy i sprawdzamy, czy starczy na SD, HD, Full HD i 4K.\n"
+INTRO = ("Pobieramy 10 s filmu z serwera dostawcy i sprawdzamy, czy starczy na SD, HD, Full HD i 4K.\n"
+         "Kanał na żywo nie pokazuje prędkości serwera – serwer wysyła go tylko w tempie obrazu.\n"
          "Konto na 1 połączenie: grany kanał IPTV zatrzymamy na czas testu i włączymy z powrotem.")
 RUNNING = "Test prędkości serwera… (10 s)"
-NO_TARGET = ("Brak czego testować: włącz kanał PLMaker (IPTV) albo obejrzyj kawałek filmu w PLMaker Player "
-             "(pojawi się w „Kontynuuj oglądanie”).")
-FAILED = "Serwer nie wysłał obrazu. Spróbuj inny kanał albo za chwilę."
+NO_TARGET = ("Brak czego testować: obejrzyj kawałek filmu w PLMaker Player (pojawi się w „Kontynuuj oglądanie”). "
+             "Kanał na żywo nie pokazuje prędkości serwera.")
+FAILED = "Serwer nie wysłał obrazu. Spróbuj inny film albo za chwilę."
+REC_BUSY = "Połączenie z dostawcą zajmuje nagrywanie – test prędkości zrób po jego końcu."
 VPN_HINT = ("Internet jest szybki, a serwer wolny? Część operatorów spowalnia ruch IPTV. Pomóc może VPN "
             "(np. Proton VPN na routerze) – sprawdź wtedy test jeszcze raz.")
 
@@ -39,7 +45,8 @@ _busy = threading.Lock()
 def measure(open_stream: Callable[[], object], seconds: float = TEST_SECONDS,
             clock: Callable[[], float] = time.monotonic, cancel: Optional[threading.Event] = None) -> dict:
     """Czyta strumien przez `seconds` s: {"ok", "mbps", "mb", "secs", "ttfb_ms"}. open_stream() zwraca
-    iterator kawalkow bytes (np. HttpClient._open). Bledy -> ok False (bez adresu w wyniku)."""
+    iterator kawalkow bytes (np. HttpClient._open). Bledy, playlista (#EXTM3U) albo za malo danych lub czasu
+    do pomiaru (MIN_BYTES, MIN_SECONDS) -> ok False (bez adresu w wyniku)."""
     start = clock()
     first = None
     size = 0
@@ -50,6 +57,8 @@ def measure(open_stream: Callable[[], object], seconds: float = TEST_SECONDS,
             now = clock()
             if first is None:
                 first = now
+                if bytes(chunk[:16]).lstrip().startswith(b"#EXTM3U"):
+                    break                    # playlista HLS, nie obraz - nie ma czego mierzyc
             size += len(chunk)
             if now - start >= seconds or size >= MAX_BYTES or (cancel is not None and cancel.is_set()):
                 break
@@ -64,7 +73,7 @@ def measure(open_stream: Callable[[], object], seconds: float = TEST_SECONDS,
             except Exception:  # noqa: BLE001
                 pass
     end = clock()
-    if first is None or size == 0:
+    if first is None or size < MIN_BYTES or (end - first < MIN_SECONDS and size < MAX_BYTES):
         return {"ok": False, "mbps": 0.0, "mb": 0.0, "secs": 0.0, "ttfb_ms": 0}
     secs = max(0.001, end - first)
     return {"ok": True, "mbps": round(size * 8 / secs / 1e6, 1), "mb": round(size / 1048576.0, 1),
@@ -91,6 +100,8 @@ def _num(x: float) -> str:
 
 def format_result(res: dict, what: str = "", vpn_hint: bool = False) -> str:
     """Tekst okna z wynikiem (po polsku, bez adresow)."""
+    if res.get("recording"):
+        return REC_BUSY
     if not res.get("ok"):
         return FAILED
     lines = []
@@ -116,13 +127,11 @@ def format_result(res: dict, what: str = "", vpn_hint: bool = False) -> str:
 
 
 def targets(playing_ref: Optional[str], store) -> List[Tuple[str, str, dict]]:
-    """Co mozna testowac: [(etykieta, rodzaj 'live'|'vod', dane)]. Kanal przez przekaznik (127.0.0.1) pomijamy -
-    zmierzylibysmy lokalny bufor, nie serwer."""
+    """Co mozna testowac: [(etykieta, 'vod', dane)] - filmy i odcinki z "Kontynuuj ogladanie". Grany kanal na
+    zywo (playing_ref) nie jest celem: serwer wysyla go w tempie obrazu, wynik bylby bitrate'em kanalu, nie
+    predkoscia serwera (a przy m3u8 - rozmiarem playlisty)."""
     from . import player as pdata
     out = []
-    info = pdata.parse_iptv_ref(playing_ref) if playing_ref else None
-    if info and "127.0.0.1" not in info.get("url", "") and info.get("kind") == pdata.KIND_LIVE:
-        out.append(("Bieżący kanał: %s" % (info.get("name") or "IPTV"), "live", {"ref": playing_ref}))
     try:
         items = list(store.continue_items()) + list(store.recent_items()) if store is not None else []
     except Exception:  # noqa: BLE001
@@ -152,12 +161,36 @@ def url_for(target: Tuple[str, str, dict], source) -> str:
     return pdata.stream_url(source, data["item"])
 
 
-def run(url: str, options=None, measure_fn: Callable = measure, panel_call: Optional[Callable] = None) -> dict:
-    """Watek roboczy: jeden test naraz, przez dlawik panelu dostawcy."""
+def _release_relay() -> bool:
+    """Watek roboczy (join do 3 s): zatrzymany kanal gral przez przekaznik - przekaznik od razu zwalnia
+    polaczenie do dostawcy (sam zrobilby to dopiero po DEFAULT_IDLE_CLOSE_S, a konto z 1 polaczeniem odrzuciloby
+    test). False = z tego polaczenia trwa nagrywanie (B13) - zostaje, testu nie robimy."""
+    import sys
+    mod = sys.modules.get("%s.relay" % __package__)
+    if mod is None:
+        return True
+    try:
+        r = mod.get_relay()
+        if r is not None and r.running and r.recording_url() is not None:
+            return False
+        mod.release_now()
+    except Exception as exc:  # noqa: BLE001
+        _log.info("Test predkosci: przekaznik: %s", log.mask(str(exc)))
+    return True
+
+
+def run(url: str, options=None, measure_fn: Callable = measure, panel_call: Optional[Callable] = None,
+        relayed: bool = False) -> dict:
+    """Watek roboczy: jeden test naraz, przez dlawik panelu dostawcy. relayed - zatrzymany kanal gral przez
+    przekaznik (przed testem przekaznik zwalnia polaczenie do dostawcy)."""
     from . import provider
     if not _busy.acquire(False):
         return {"ok": False, "busy": True, "mbps": 0.0, "mb": 0.0, "secs": 0.0, "ttfb_ms": 0}
     try:
+        if url.split("?", 1)[0].lower().endswith((".m3u8", ".m3u")):
+            return {"ok": False, "mbps": 0.0, "mb": 0.0, "secs": 0.0, "ttfb_ms": 0}   # playlista, nie obraz
+        if relayed and not _release_relay():
+            return {"ok": False, "recording": True, "mbps": 0.0, "mb": 0.0, "secs": 0.0, "ttfb_ms": 0}
         http = provider.HttpClient(options)
         call = panel_call or provider._panel_call
         return call(lambda: measure_fn(lambda: http._open(url)))
@@ -220,6 +253,7 @@ def start_flow(owner, source, options=None, on_done=None, store=None) -> bool:
             return
         restore = None
         info = pdata.parse_iptv_ref(playing) if playing else None
+        relayed = bool(info and info.get("relay"))
         if info is not None:
             # grany strumien IPTV zajmuje polaczenie konta (czesto jedyne) - na czas testu stop
             try:
@@ -233,7 +267,7 @@ def start_flow(owner, source, options=None, on_done=None, store=None) -> bool:
         except Exception:  # noqa: BLE001
             pass
         _log.info("Test predkosci serwera: start (%s)", target[1])
-        compat.run_in_thread(run, url, options,
+        compat.run_in_thread(run, url, options, relayed=relayed,
                              on_done=lambda res: finish(res or {}, target[0], restore),
                              on_error=lambda exc: finish({"ok": False}, target[0], restore))
 

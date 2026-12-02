@@ -79,6 +79,33 @@ def _migrated(e2, values=None, files=True):
 
 # ------------------------------------------------------------------ nowa instalacja
 
+def _install_sh_first_run(state):
+    """Jak install.sh z linkiem: settings bez wierszy plmaker, sources.json i state.json (cli link --first-run)."""
+    with open(compat.path("/etc/enigma2/settings"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("config.misc.firstrun=false\n")
+    settings.save_source(SourceConfig(link=LINK, name="example.invalid"))
+    settings.save_state(state)
+
+
+def test_install_sh_link_first_run_is_fresh_install(e2):
+    _install_sh_first_run({"first_run_autoupdate": True})
+    settings.init_config()
+    assert _val("bouquet_layout") == "provider"
+    assert _val("epg_schedule") == "daily"
+    assert _val("dup_scope") == "each"
+    assert _val("quality_order") == settings.section().quality_order.default
+    assert selection.load().favourites.on is False
+    assert not os.path.exists(compat.path(settings.MIGRATION_BACKUP_PATH))
+    assert settings.load_state().get("first_run_autoupdate") is True
+
+
+def test_state_after_update_without_lines_is_still_upgrade(e2):
+    _install_sh_first_run({"last_run": 1})
+    settings.init_config()
+    assert _val("bouquet_layout") == "thematic"
+    assert os.path.exists(compat.path(settings.MIGRATION_BACKUP_PATH))
+
+
 def test_fresh_install_gets_new_defaults(e2):
     settings.init_config()
     assert int(_val("config_version")) == 2

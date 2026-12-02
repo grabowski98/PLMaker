@@ -102,6 +102,38 @@ def test_resume_with_range(mgr):
     assert open(j.dest, "rb").read() == DATA
 
 
+def test_two_versions_same_title_never_mix_or_overwrite(mgr, monkeypatch):
+    # Audyt player: 4K i FHD tego samego filmu maja te sama nazwe - .part nie jest wspolny, plik nie nadpisany
+    film_b = dict(FILM, id=2002, name="FHD-PL - Matrix (1999) [LEKTOR]")
+    data_b = bytes(reversed(DATA))
+    os.makedirs(mgr.path, exist_ok=True)
+    with open(downloads.Job(FILM, mgr.path).part, "wb") as f:    # przerwana wersja A
+        f.write(b"AAAA")
+    calls = []
+    mgr.opener = _opener(calls, data=data_b)
+    jb, _ = mgr.add(film_b)
+    assert calls[0][1] == 0 and jb.status == "done"
+    assert open(jb.dest, "rb").read() == data_b
+    # obie wersje naraz w kolejce: dwa pliki, nic nie nadpisane
+    os.remove(jb.dest)
+    monkeypatch.setattr(compat, "SYNC_THREADS", False)
+    started = []
+    monkeypatch.setattr(compat, "run_in_thread", lambda fn, *a, on_done=None, on_error=None, **k:
+                        started.append((fn, a, on_done)))
+    mgr.opener = lambda url, start: (Resp(DATA if url.endswith("2001.mkv") else data_b),
+                                     len(DATA), False)
+    ja, _t = mgr.add(dict(FILM, id=2001))
+    jb2, _t = mgr.add(film_b)
+    for _ in range(2):
+        fn, args, done = started.pop(0)
+        fn(*args)
+        done(None)
+    assert ja.status == jb2.status == "done" and ja.dest != jb2.dest
+    assert jb2.filename == "Matrix (1999) (2).mkv"
+    assert open(ja.dest, "rb").read() == DATA and open(jb2.dest, "rb").read() == data_b
+    assert mgr.notes[-1] == "Pobrano: Matrix (1999) (2).mkv"
+
+
 def test_interrupted_reports_and_keeps_part(mgr):
     calls = []
     mgr.opener = _opener(calls, fail_at=3000)

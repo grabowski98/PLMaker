@@ -26,6 +26,7 @@ SELECTION_VERSION = 1
 THEMATIC_ORDER_VERSION = 2
 RECONCILE_KINDS = ("live", "vod", "series")
 FAV_POSITIONS = ("top", "bottom")
+_PROVIDER_RE = re.compile(r"^[0-9a-f]{6,40}$")      # settings.provider_fingerprint
 
 _log = log.get_logger(__name__)
 
@@ -231,6 +232,8 @@ def _group_to_dict(g: SelGroup, kind: str) -> dict:
         d["all_off"] = bool(g.all_off)
     d["preselect_pending"] = bool(g.preselect_pending)
     d["preselect_mode"] = g.preselect_mode if g.preselect_mode in ("pl", "all") else "pl"
+    if _PROVIDER_RE.match(g.provider or ""):
+        d["provider"] = g.provider
     return d
 
 
@@ -351,6 +354,8 @@ def _group_from_dict(d, kind: str) -> SelGroup:
                  preselect_pending=_as_bool(d.get("preselect_pending")),
                  ppv_pending=_as_bool(d.get("ppv_pending")), all_off=_as_bool(d.get("all_off")),
                  preselect_mode=mode if mode in ("pl", "all") else "pl")
+    if kind != "thematic" and _PROVIDER_RE.match(str(d.get("provider") or "")):
+        g.provider = str(d["provider"])
     if kind == "thematic":
         _normalize_thematic(g)
         g.reorder_pending = _as_bool(d.get("reorder_pending"))
@@ -590,12 +595,77 @@ def _find_successor(old: SelItem, candidates: List[Tuple[str, str]], keys_by_cat
     return None
 
 
+def drop_unchecked_missing(g) -> int:
+    """Odznaczona kategoria "brak u dostawcy" znika od razu przy zapisie (nie czeka do pobrania)."""
+    before = len(g.items)
+    g.items = [it for it in g.items if it.on or not it.missing_since]
+    return before - len(g.items)
+
+
+OTHER_LIST_MIN = 3       # przy 1-2 kategoriach znikniecie wszystkich to raczej przerwa niz inna lista
+
+
+def _is_other_list(g, cats, keys_by_cat, kind) -> bool:
+    """True gdy zapamietane kategorie nie maja nic wspolnego z obecnymi u dostawcy: ani ID, ani nazwy,
+    ani nastepcy po kanalach (podpis). Wtedy to inna lista (np. nowe konto), a nie chwilowy brak."""
+    if len(g.items) < OTHER_LIST_MIN or len(cats) < OTHER_LIST_MIN:
+        return False
+    ids = {cid for cid, _n in cats}
+    if any(it.id in ids for it in g.items):
+        return False
+    names = {category_match_key(n) for _c, n in cats} - {""}
+    if any(category_match_key(it.provider_name) in names for it in g.items if it.provider_name):
+        return False
+    return not any(_find_successor(it, list(cats), keys_by_cat, kind, set()) for it in g.items if it.on)
+
+
+def _same_list(g, cur: Dict[str, str]) -> bool:
+    """Inny host, ale ta sama lista (np. druga domena tego samego panelu): co najmniej polowa pozycji
+    ma u dostawcy to samo ID z ta sama nazwa. Przy innym dostawcy ID bywaja te same ("1", "2"...), ale
+    nazwy nie."""
+    named = [it for it in g.items if it.provider_name]
+    if not named:
+        return False
+    same = sum(1 for it in named if it.id in cur
+               and category_match_key(cur[it.id]) == category_match_key(it.provider_name))
+    return same > 0 and 2 * same >= len(named)
+
+
+def _drop_switch_leftovers(g, cur: Dict[str, str]) -> List[str]:
+    """Jednorazowo dla listy bez zapamietanego serwera (zapis sprzed 2.1.7): kategorie starego dostawcy,
+    ktore zostaly jako "brak u dostawcy" po zmianie serwera. Znak: co najmniej OTHER_LIST_MIN zaznaczonych
+    zniklo w tej samej chwili i to co najmniej 1/3 zaznaczonych, a lista ma tez pozycje obecne. Chwilowy
+    brak jednej czy dwoch kategorii zostaje. Progi licza sie bez kategorii wydarzen (PPV): dostawca ukrywa
+    je razem, gdy nie ma wydarzen, wiec sama paczka PPV nie jest dowodem zmiany serwera."""
+    on = [it for it in g.items if it.on]
+    if not any(it.id in cur for it in g.items):
+        return []
+    batches = {}  # type: Dict[int, List[SelItem]]
+    for it in on:
+        if it.missing_since is not None and it.id not in cur:
+            batches.setdefault(int(it.missing_since), []).append(it)
+    drop = set()  # type: Set[str]
+    for batch in batches.values():
+        core = [it for it in batch if not is_ppv_category(it.provider_name or "")]
+        if len(core) >= OTHER_LIST_MIN and 3 * len(core) >= len(on):
+            drop.update(it.id for it in batch)
+    if not drop:
+        return []
+    out = [it.provider_name or it.id for it in g.items if it.id in drop]
+    g.items = [it for it in g.items if it.id not in drop]
+    g.known = [cid for cid in g.known if cid not in drop]
+    return out
+
+
 def reconcile(sel: Selection, kind: str, categories: List[Tuple[str, str]],
-              keys_by_cat: Optional[Dict[str, Set[str]]], options, now: int) -> ReconcileReport:
+              keys_by_cat: Optional[Dict[str, Set[str]]], options, now: int,
+              provider: Optional[str] = None) -> ReconcileReport:
     """Uzgadnia liste `kind` (live/vod/series) z kategoriami dostawcy (5.5). Modyfikuje `sel` w miejscu.
 
     categories: [(id, nazwa)] w kolejnosci dostawcy. keys_by_cat: {id: klucze kanalow} (tylko live; do
     wykrywania nastepcy i aktualizacji `sig`). now: unix ts. Raport zawiera nazwy u dostawcy.
+    provider: settings.provider_fingerprint(link) - lista uzgodniona z innym serwerem zaczyna sie od nowa
+    (niezaleznie od tego, ktora droga zmieniono link i czy cos zapisalo potem stary wybor).
     """
     if kind not in RECONCILE_KINDS:
         raise ValueError("reconcile: nieznany rodzaj %r" % (kind,))
@@ -609,6 +679,27 @@ def reconcile(sel: Selection, kind: str, categories: List[Tuple[str, str]],
     keys_by_cat = keys_by_cat if (kind == "live" and keys_by_cat) else None
     cur = dict(cats)
     order = [cid for cid, _n in cats]
+    if provider:
+        if g.provider and g.provider != provider and not _same_list(g, cur):
+            _log.info("Lista %s: inny serwer dostawcy - wybor kategorii od nowa", kind)
+            report.removed.extend(it.provider_name or it.id for it in g.items)
+            g.items = []
+            g.known = []
+            g.custom_order = False  # jak dawne SelGroup() przy zmianie linku: nowa lista idzie za dostawca
+        elif not g.provider:
+            gone = _drop_switch_leftovers(g, cur)
+            if gone:
+                _log.info("Lista %s: usunieto %d kategorii starego serwera (brak u dostawcy)", kind, len(gone))
+                report.removed.extend(gone)
+        g.provider = provider
+    if _is_other_list(g, cats, keys_by_cat if kind == "live" else None, kind):
+        # zadne ID ani nazwa kategorii nie pasuje - to inna lista (nowe konto u tego samego dostawcy),
+        # a nie chwilowy brak: stary wybor nie moze wisiec 30 dni jako "brak u dostawcy" (i stare bukiety)
+        _log.info("Lista %s: zadna kategoria nie pasuje do poprzedniej - inna lista, wybor od nowa", kind)
+        for it in g.items:
+            report.removed.append(it.provider_name or it.id)
+        g.items = []
+        g.known = []
     first = is_first_fetch(sel, kind)
     pending = g.preselect_pending
     all_off = g.all_off

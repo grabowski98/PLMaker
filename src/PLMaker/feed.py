@@ -17,6 +17,9 @@ _log = log.get_logger(__name__)
 
 FEED_NAME = "plmaker"
 FEED_URL = "https://grabowski98.github.io/PLMaker/feed"
+# GitHub Pages z feedem nie jest jeszcze opublikowane (404) - True dopiero po wlaczeniu Pages, za zgoda autora.
+# Do tego czasu przelacznik jest ukryty, a apply_setting(True) niczego nie zapisuje (opkg update dawal blad).
+FEED_PUBLISHED = False
 OPKG_DIR = "/etc/opkg"
 CONF_PATH = OPKG_DIR + "/plmaker-feed.conf"
 SETTING_KEY = "feed_enabled"
@@ -85,5 +88,17 @@ def remove_feed() -> bool:
 
 
 def apply_setting(enabled: bool) -> bool:
-    """Przelacznik w ustawieniach: True -> install_feed, False -> remove_feed. Zwraca, czy cos zmieniono."""
-    return install_feed() if enabled else remove_feed()
+    """Przelacznik w ustawieniach: True -> install_feed, False -> remove_feed. Zwraca, czy cos zmieniono.
+    Bez opublikowanego feedu (FEED_PUBLISHED) zawsze sprzata plik - takze ten z wczesniejszych wersji."""
+    return install_feed() if enabled and FEED_PUBLISHED else remove_feed()
+
+
+def cleanup_unpublished() -> bool:
+    """Ze startu wtyczki: usuwa plmaker-feed.conf, gdy feed nie istnieje (opkg update zglaszal blad pobrania)."""
+    if FEED_PUBLISHED or not os.path.exists(conf_path()):
+        return False
+    try:
+        return remove_feed()
+    except FeedError as e:
+        _log.warning("Feed opkg: %s", e)
+        return False

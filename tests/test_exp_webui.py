@@ -373,3 +373,213 @@ def test_real_server_localhost_roundtrip(env):
 
 def test_autostart_respects_setting(env):
     assert webui.autostart() == 0 and not webui.is_running()
+
+
+# ---------------------------------------------------------------- staly PIN: oba wejscia (port i /plmaker)
+
+PIN2 = "135790"
+
+
+@pytest.fixture
+def both(env, monkeypatch):
+    """Osobny port + panel /plmaker juz utworzony (telefon wszedl przez OpenWebif)."""
+    monkeypatch.setitem(webui._owif, "registered", True)
+    monkeypatch.setitem(webui._owif, "panel", None)
+    yield env
+    webui.stop()
+
+
+def _owif_login(panel, pin):
+    r = panel.handle(req("POST", "/plmaker/login", body={"pin": pin}))
+    assert r.status == 303 and panel.sessions
+
+
+def test_set_pin_changes_openwebif_panel_too(both):
+    notify_ext.save_extras({"webui_enabled": True, "webui_pin": PIN})
+    assert webui.start(port=0, interface="127.0.0.1", use_twisted=False)
+    owp = webui.owif_panel()
+    _owif_login(owp, PIN)
+    assert webui.set_pin(PIN2) is True
+    assert webui._server["panel"].pin == PIN2 and owp.pin == PIN2
+    assert owp.sessions == {}                               # stary PIN wylogowuje tez /plmaker
+
+
+def test_set_pin_without_own_port_updates_openwebif(both):
+    owp = webui.owif_panel()
+    assert webui.set_pin(PIN2) is False and owp.pin == PIN2 and owp.fixed
+
+
+def test_start_gives_fixed_pin_to_existing_openwebif_panel(both):
+    owp = webui.owif_panel()                                # utworzony z losowym (brak stalego)
+    assert not owp.fixed and owp.pin != PIN
+    notify_ext.save_extras({"webui_enabled": True, "webui_pin": PIN})
+    assert webui.start(port=0, interface="127.0.0.1", use_twisted=False)
+    assert webui.current_pin() == PIN and owp.pin == PIN and owp.fixed
+
+
+def test_owif_panel_takes_fixed_pin_from_extras(both):
+    notify_ext.save_extras({"webui_enabled": True, "webui_pin": PIN})
+    assert webui.current_pin() == PIN                       # przed pierwszym wejsciem z telefonu
+    assert webui.owif_panel().pin == PIN
+
+
+def test_fixed_pin_with_spaces_still_used(both):
+    notify_ext.save_extras({"webui_enabled": True, "webui_pin": " %s " % PIN})
+    assert notify_ext.load_extras()["webui_pin"] == PIN
+    assert webui.configured_pin({"webui_pin": "\t%s\n" % PIN}) == PIN
+    assert webui.start(port=0, interface="127.0.0.1", use_twisted=False)
+    assert webui.current_pin() == PIN and webui.owif_panel().pin == PIN
+
+
+def test_cleared_fixed_pin_not_reused_after_restart(both):
+    notify_ext.save_extras({"webui_enabled": True, "webui_pin": PIN})
+    assert webui.start(port=0, interface="127.0.0.1", use_twisted=False)
+    owp = webui.owif_panel()
+    notify_ext.save_extras({"webui_pin": ""})
+    webui.stop()
+    assert webui.start(port=0, interface="127.0.0.1", use_twisted=False)
+    assert webui.current_pin() != PIN and owp.pin == webui.current_pin() and not owp.fixed
+
+
+def test_sync_pin_applies_extras_to_both(both):
+    assert webui.start(port=0, interface="127.0.0.1", use_twisted=False)
+    owp = webui.owif_panel()
+    notify_ext.save_extras({"webui_pin": PIN})
+    webui.sync_pin()
+    assert webui._server["panel"].pin == PIN and owp.pin == PIN
+    notify_ext.save_extras({"webui_pin": ""})
+    webui.sync_pin()
+    rnd = webui._server["panel"].pin
+    assert rnd != PIN and owp.pin == rnd
+
+
+def test_new_session_pin_keeps_fixed_pin(both):
+    notify_ext.save_extras({"webui_enabled": True, "webui_pin": PIN})
+    assert webui.start(port=0, interface="127.0.0.1", use_twisted=False)
+    owp = webui.owif_panel()
+    _owif_login(owp, PIN)
+    assert webui.new_session_pin() == PIN
+    assert webui.current_pin() == PIN and owp.pin == PIN and owp.sessions == {}
+    assert "PIN: %s (stały" % PIN in webui.pin_text()
+
+
+def test_pin_change_with_port_off_reaches_openwebif(both):
+    from PLMaker import experimental
+    from PLMaker.model import Options
+    owp = webui.owif_panel()
+    notify_ext.save_extras({"webui_enabled": True, "webui_port_enabled": False, "webui_port": 8781,
+                            "webui_pin": PIN2})
+    before = {"flags": {"webui": True}, "webui_port": 8780, "webui_pin": PIN, "webui_port_enabled": False}
+    after = {"flags": {"webui": True}, "webui_port": 8781, "webui_pin": PIN2, "webui_port_enabled": False}
+    experimental.apply_changes(before, after, session=object(), options=Options.defaults())
+    assert not webui.is_running() and owp.pin == PIN2
+
+
+def _webui_snap(**kw):
+    snap = {"flags": {"webui": True}, "webui_port": 8780, "webui_pin": PIN, "webui_port_enabled": True,
+            "webui_openwebif": True}
+    snap.update(kw)
+    return snap
+
+
+def _count_restarts(monkeypatch):
+    calls = []
+    real_stop, real_start = webui.stop, webui.start
+    monkeypatch.setattr(webui, "stop", lambda: (calls.append("stop"), real_stop())[1])
+    monkeypatch.setattr(webui, "start", lambda *a, **k: (calls.append("start"), real_start(*a, **k))[1])
+    return calls
+
+
+def test_openwebif_toggle_does_not_restart_port(both, monkeypatch):
+    """Twisted zwalnia port w nastepnym obiegu reaktora - stop+start na tym samym porcie = "port zajety"."""
+    from PLMaker import experimental
+    from PLMaker.model import Options
+    notify_ext.save_extras({"webui_enabled": True, "webui_pin": PIN, "webui_openwebif": False})
+    assert webui.start(port=0, interface="127.0.0.1", use_twisted=False)
+    handle = webui._server["handle"]
+    calls = _count_restarts(monkeypatch)
+    notes = experimental.apply_changes(_webui_snap(), _webui_snap(webui_openwebif=False), session=object(),
+                                       options=Options.defaults())
+    assert calls == [] and webui._server["handle"] is handle and webui.current_pin() == PIN
+    assert not any("Panel WWW" in n for n in notes)
+
+
+def test_pin_change_and_port_off_stops_port(both):
+    from PLMaker import experimental
+    from PLMaker.model import Options
+    notify_ext.save_extras({"webui_enabled": True, "webui_pin": PIN})
+    assert webui.start(port=0, interface="127.0.0.1", use_twisted=False)
+    owp = webui.owif_panel()
+    notify_ext.save_extras({"webui_pin": PIN2, "webui_port_enabled": False})
+    experimental.apply_changes(_webui_snap(), _webui_snap(webui_pin=PIN2, webui_port_enabled=False),
+                               session=object(), options=Options.defaults())
+    assert not webui.is_running() and owp.pin == PIN2
+
+
+def test_port_number_change_restarts(both, monkeypatch):
+    from PLMaker import experimental
+    from PLMaker.model import Options
+    notify_ext.save_extras({"webui_enabled": True, "webui_pin": PIN, "webui_port": 0})
+    assert webui.start(port=0, interface="127.0.0.1", use_twisted=False)
+    calls = _count_restarts(monkeypatch)
+    monkeypatch.setattr(webui, "start", lambda *a, **k: (calls.append("start"), 8781)[1])
+    experimental.apply_changes(_webui_snap(webui_port=8780), _webui_snap(webui_port=8781), session=object(),
+                               options=Options.defaults())
+    assert calls == ["stop", "start"]
+
+
+@pytest.mark.parametrize("base", ["", "/plmaker"])
+def test_new_api_token_shown_after_redirect(env, base):
+    """Nowy token nie moze byc zamaskowany: load_extras (OpenWebif przy kazdym zadaniu, tick powiadomien)
+    rejestruje go jako sekret miedzy POST a GET."""
+    p = webui.Panel(PIN, base=base)
+    r = p.handle(req("POST", base + "/login", body={"pin": PIN}))
+    sid = r.header("Set-Cookie").split(";", 1)[0].split("=", 1)[1]
+    csrf = p.sessions[sid]["csrf"]
+    notify_ext.load_extras()
+    assert p.handle(req("POST", base + "/token", body={"csrf": csrf}, cookie=sid)).status == 303
+    tok = notify_ext.load_extras()["api_token"]
+    assert tok
+    page = p.handle(req("GET", base + "/", cookie=sid))
+    assert tok in html.unescape(page.body.decode("utf-8"))
+    assert_clean(page)
+
+
+# ---------------------------------------------------------------- extras.json: sekrety nie gina przy zapisie
+
+def test_save_extras_refuses_when_file_unreadable(env, monkeypatch):
+    import builtins
+    notify_ext.save_extras({"webui_pin": PIN, "api_token": "tok-123456"})
+    p = compat.path(notify_ext.EXTRAS_PATH)
+    real_open = builtins.open
+
+    def deny(path, *a, **k):
+        if str(path) == p:
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", deny)
+    with pytest.raises(OSError):
+        notify_ext.save_extras({"_last_expiry_day": "2026-12-02"})
+    monkeypatch.setattr(builtins, "open", real_open)
+    data = json.load(open(p, encoding="utf-8"))
+    assert data["webui_pin"] == PIN and data["api_token"] == "tok-123456"
+
+
+def test_save_extras_keeps_copy_of_corrupt_file(env):
+    p = compat.path(notify_ext.EXTRAS_PATH)
+    compat.ensure_dir(compat.path(compat.DATA_DIR), 0o700)
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write('{"webui_pin": "%s", ' % PIN)                # ucieta kopia
+    notify_ext.save_extras({"webui_enabled": True})
+    with open(p + ".uszkodzony", encoding="utf-8") as fh:
+        assert PIN in fh.read()
+    assert notify_ext.load_extras()["webui_enabled"] is True
+
+
+def test_postinst_tightens_extras_permissions():
+    import os
+    p = os.path.join(os.path.dirname(__file__), "..", "packaging", "CONTROL", "postinst")
+    with open(p, encoding="utf-8") as fh:
+        text = fh.read()
+    assert "extras.json" in text and "chmod 600" in text

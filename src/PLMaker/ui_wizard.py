@@ -12,8 +12,9 @@ from typing import Callable, Optional
 from . import compat, log, settings, uisafe
 from .uisafe import SafeScreen
 from .model import SourceConfig
-from .ui import (PRODUCT, ConfigListScreen, Label, Screen, StaticText, _Base, _err_text, _HD, _lists,
-                 _masked_text_class, _scale_skin, _screen, _SETTINGS_TOP_PLAIN_FHD, action_map, as_owner, bouquets_word,
+from .ui import (PRODUCT, ConfigListScreen, Label, Screen, StaticText, _Base, _err_text, _HD, _lists, _native,
+                 _masked_text_class, _scale_skin, _screen, _skin_for, _SETTINGS_TOP_PLAIN_FHD, action_map, as_owner,
+                 bouquets_word,
                  channels_word, commit_elements, connection_test, description_of, find_links, getConfigListEntry,
                  index_channels, link_needs_login, load_index, load_link_from, load_selection, open_page,
                  read_links, run_update, save_selection, SetupContext, TEST_TEXTS, _mark_secret, summary_value)
@@ -22,6 +23,7 @@ _log = log.get_logger(__name__)
 
 STEPS = 6
 ABORT_TEXT = "Przerwać konfigurację? Link zostanie zapamiętany, reszta ustawień zostanie domyślna."
+ABORT_NO_LINK_TEXT = "Przerwać konfigurację? Link nie zostanie zapisany."
 STEP1_TEXT = ("Podaj link od dostawcy. Najwygodniej: wgraj go plikiem przez FTP do /etc/enigma2/plmaker/playlists.txt "
               "(albo plmaker_link.txt na pendrive) – kreator sam go znajdzie. Możesz też wpisać go klawiaturą (OK).")
 STEP3_HELP = ("Zaznaczyliśmy polskie kategorie bez PPV. Odznacz to, czego nie oglądasz. Żółty – wszystkie, "
@@ -264,11 +266,7 @@ class WizardLinkStep(SafeScreen, ConfigListScreen, Screen, _StepMixin):
     SKIN_HD = _scale_skin(_SETTINGS_TOP_PLAIN_FHD, _HD)
 
     def __init__(self, session, wizard):
-        try:
-            wide = int(compat.desktop_width()) >= 1920
-        except Exception:  # noqa: BLE001
-            wide = True
-        self.skin = self.SKIN_FHD if wide else self.SKIN_HD
+        self.skin = _skin_for(self.SKIN_FHD, self.SKIN_HD)
         Screen.__init__(self, session)
         self.skinName = "PLMakerSettingsTopPlain"
         self._initBase()
@@ -327,6 +325,41 @@ class WizardLinkStep(SafeScreen, ConfigListScreen, Screen, _StepMixin):
         """Wyswietlacz dekodera (SetupSummary): bez jawnego linku, loginu i hasla."""
         return summary_value(self["config"])
 
+    def _editSecret(self) -> bool:
+        """OK/TEXT na linku, loginie, hasle: VirtualKeyBoard z prawdziwa wartoscia (jak S5 _editText).
+        Natywne keyText bierze tekst z getCurrentValue() - tu zamaskowany - i po OK zapisalby maske."""
+        try:
+            cur = self["config"].getCurrent()
+        except Exception:  # noqa: BLE001
+            return False
+        el = cur[1] if cur and len(cur) > 1 else None
+        if el is None or not any(el is x for x in (self._link, self._user, self._pass)):
+            return False
+        title = "Link do listy" if el is self._link else ("Login" if el is self._user else "Hasło")
+
+        def done(text=None):
+            if text is None or self._closedFlag:
+                return
+            el.value = text if el is self._pass else str(text).strip()
+            self._build()            # zmiana linku moze pokazac albo ukryc Login/Haslo
+            self._desc()
+
+        self._keyboard(title, el.value or "", done)
+        return True
+
+    def keySelect(self):
+        if self._busy or self._editSecret():
+            return
+        _native(self, "keySelect")
+
+    def keyText(self):
+        if self._busy or self._editSecret():
+            return
+        _native(self, "keyText")
+
+    def keyOK(self):
+        self.keySelect()
+
     def _desc(self):
         try:
             cur = self["config"].getCurrent()
@@ -381,18 +414,53 @@ class WizardLinkStep(SafeScreen, ConfigListScreen, Screen, _StepMixin):
             user, pw = "", ""
         return SourceConfig(link=link, username=user, password=pw, name=settings.host_from_link(link) or "IPTV")
 
+    @staticmethod
+    def _linkProblem(src):
+        """(tekst, rodzaj) bledu linku albo None - wspolne dla Dalej i przerwania kreatora."""
+        if not src.link:
+            return "Najpierw wklej link od dostawcy.", "warning"
+        if not src.link.lower().startswith(("http://", "https://")) and not src.link.startswith("/"):
+            return TEST_TEXTS["link"], "error"
+        if link_needs_login(src.link) and not (src.username and src.password):
+            return "Link to sam adres panelu – wpisz też login i hasło.", "warning"
+        return None
+
+    def _abort(self):
+        """Krok 1: ABORT_TEXT obiecuje zapamietanie linku - zapisujemy go (w tle) przed zamknieciem."""
+        if self._busy:
+            return
+        src = self.source()
+        if self._linkProblem(src) is not None:
+            self._ask(ABORT_NO_LINK_TEXT, self._abortNoSave, default=False)
+            return
+        self._ask(ABORT_TEXT, self._abortSave, default=False)
+
+    def _abortNoSave(self, yes):
+        if yes:
+            self.close("abort")
+
+    def _abortSave(self, yes):
+        if not yes or self._closedFlag or self._busy:
+            return
+        src, old = self.source(), self._src
+        if (src.link, src.username, src.password) == (old.link, old.username, old.password):
+            self.close("abort")                      # nic sie nie zmienilo - juz zapisane
+            return
+        self._busy = True
+        self["status"].setText("Zapisywanie…")
+        compat.run_in_thread(settings.save_source, src, on_done=self._abortSaved, on_error=self._saveFailed)
+
+    def _abortSaved(self, *args):
+        self._busy = False
+        self._closeSafely("abort")
+
     def keyNext(self):
         if self._busy:
             return
         src = self.source()
-        if not src.link:
-            self._message("Najpierw wklej link od dostawcy.", "warning")
-            return
-        if not src.link.lower().startswith(("http://", "https://")) and not src.link.startswith("/"):
-            self._message(TEST_TEXTS["link"], "error")
-            return
-        if link_needs_login(src.link) and not (src.username and src.password):
-            self._message("Link to sam adres panelu – wpisz też login i hasło.", "warning")
+        problem = self._linkProblem(src)
+        if problem is not None:
+            self._message(*problem)
             return
         self._busy = True
         self["status"].setText("Zapisywanie…")
@@ -422,11 +490,7 @@ class WizardTestStep(SafeScreen, Screen, _StepMixin):
     SKIN_HD = _scale_skin(_TEXT_FHD, _HD)
 
     def __init__(self, session, wizard):
-        try:
-            wide = int(compat.desktop_width()) >= 1920
-        except Exception:  # noqa: BLE001
-            wide = True
-        self.skin = self.SKIN_FHD if wide else self.SKIN_HD
+        self.skin = _skin_for(self.SKIN_FHD, self.SKIN_HD)
         Screen.__init__(self, session)
         self.skinName = "PLMakerWizardText"
         self._initBase()
@@ -513,11 +577,7 @@ class WizardFinalStep(SafeScreen, ConfigListScreen, Screen, _StepMixin):
     SKIN_HD = _scale_skin(_SETTINGS_TOP_PLAIN_FHD, _HD)
 
     def __init__(self, session, wizard):
-        try:
-            wide = int(compat.desktop_width()) >= 1920
-        except Exception:  # noqa: BLE001
-            wide = True
-        self.skin = self.SKIN_FHD if wide else self.SKIN_HD
+        self.skin = _skin_for(self.SKIN_FHD, self.SKIN_HD)
         Screen.__init__(self, session)
         self.skinName = "PLMakerSettingsTopPlain"
         self._initBase()

@@ -704,15 +704,16 @@ def test_normalize_base_ok():
 def test_webui_port_optional(e2root, monkeypatch):
     """webui_port_enabled=False: funkcja panelu startuje bez wlasnego portu (tylko OpenWebif)."""
     calls = []
-    fake = types.SimpleNamespace(start=lambda: calls.append("start") or 8780, stop=lambda: calls.append("stop"))
+    fake = types.SimpleNamespace(start=lambda: calls.append("start") or 8780, stop=lambda: calls.append("stop"),
+                                 sync_pin=lambda: calls.append("sync"))
     monkeypatch.setattr(experimental, "_mod", lambda name: fake)
     notify_ext.save_extras({"webui_port_enabled": False})
     try:
         assert experimental._start_one("webui", None, None) is True
-        assert calls == ["stop"]
+        assert calls == ["stop", "sync"]                  # /plmaker dostaje PIN z extras.json
         notify_ext.save_extras({"webui_port_enabled": True})
         assert experimental._start_one("webui", None, None) is True
-        assert calls == ["stop", "start"]
+        assert calls == ["stop", "sync", "start"]
     finally:
         notify_ext.save_extras({"webui_port_enabled": True})
 

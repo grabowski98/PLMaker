@@ -66,6 +66,9 @@ def _register(src: SourceConfig) -> None:
     for v in (src.username, src.password):
         if v and len(v) >= 2:
             log.register_secret(v)
+    # login/haslo w sciezce linku (http://host/USER/PASS, /playlist/USER/PASS/m3u_plus)
+    for v in log.link_path_credentials(src.link):
+        log.register_secret(v)
 
 
 def load_backup_source() -> SourceConfig:

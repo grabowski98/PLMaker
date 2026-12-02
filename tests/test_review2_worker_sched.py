@@ -134,6 +134,57 @@ def test_early_fire_in_window_does_not_run_twice(e2root, monkeypatch):
     assert s._next == tomorrow
 
 
+# ---------------------------------------------------------------- scheduler: EPG odlozony przez aktualizacje
+
+def _postponed_epg(monkeypatch):
+    opts = _opts(auto_update=True, auto_mode="time", auto_time=[4, 50], auto_missed=True,
+                 epg_enabled=True, epg_schedule="daily", epg_time=[5, 0])
+    at = lambda h, m, d=2: int(time.mktime((2026, 12, d, h, m, 0, 0, 0, -1)))  # noqa: E731
+    clock = {"now": at(4, 50)}
+    last_run = {"v": at(4, 50) - 86400}
+    s, w = _sched(monkeypatch, clock, opts, last_run)
+    calls = []
+    from PLMaker import epg
+    monkeypatch.setattr(epg, "trigger_import", lambda: calls.append(1) or True)
+    monkeypatch.setattr(epg, "sources_deselected", lambda: False)
+    s.reschedule()
+    assert s._epg_next == at(5, 0)
+    busy = {"v": True}
+    monkeypatch.setattr(w, "is_running", lambda: busy["v"])
+    clock["now"] = at(5, 0)
+    s._on_epg_timer()                                      # trwa aktualizacja - odlozone o 300 s
+    assert calls == [] and s._epg_next == at(5, 5)
+    busy["v"] = False
+    clock["now"] = at(5, 4)
+    last_run["v"] = at(4, 50)
+    return s, clock, calls, opts, at
+
+
+@pytest.mark.parametrize("finish", ["done", "reschedule"])
+def test_postponed_epg_survives_reschedule(e2root, monkeypatch, finish):
+    """Koniec auto-aktualizacji (_on_done) albo zapis ustawien (reschedule) w oknie odroczenia
+    nie moze przesunac dzisiejszego importu EPG na jutro."""
+    s, clock, calls, _opts_, at = _postponed_epg(monkeypatch)
+    if finish == "done":
+        s._on_done(None)
+    else:
+        s.reschedule()
+    assert s._epg_next == at(5, 5)
+    assert s._epg_timer.isActive() and s._epg_timer.interval == 60 * 1000
+    clock["now"] = at(5, 5)
+    s._on_epg_timer()
+    assert calls == [1]
+    assert s._epg_next == at(5, 0, 3)
+
+
+def test_postponed_epg_dropped_when_epg_disabled(e2root, monkeypatch):
+    s, clock, calls, opts, at = _postponed_epg(monkeypatch)
+    opts.epg_enabled = False
+    s.reschedule()
+    assert s._epg_next == 0 and not s._epg_timer.isActive()
+    assert s._epg_postponed is False
+
+
 # ---------------------------------------------------------------- worker: start w trakcie zamykania Enigmy
 
 def test_launch_during_shutdown_does_not_leak_lock(e2root, monkeypatch):
@@ -197,3 +248,30 @@ def test_no_restart_play_when_box_went_to_standby(mon, monkeypatch):
     mon.m.restart_timer.fire()
     assert not any(isinstance(c, tuple) and c[0] == "play" for c in mon.nav.calls)
     assert not mon.m.restarting
+
+
+@pytest.mark.parametrize("value", ["Wed Dec  2 11:43:12 2026, 77510", "Wed Dec 2 11:43:12 2026, 77510",
+                                   "02.12.2026 - 11:43:12, 77510"])
+def test_epgimport_last_import_date_formats(monkeypatch, value):
+    el = types.SimpleNamespace(value=value)
+    cfg = types.SimpleNamespace(plugins=types.SimpleNamespace(extra_epgimport=types.SimpleNamespace(last_import=el)))
+    monkeypatch.setitem(sys.modules, "Components.config", types.SimpleNamespace(config=cfg))
+    assert scheduler._epgimport_last_import() == int(time.mktime((2026, 12, 2, 11, 43, 12, 0, 0, -1)))
+    try:                                           # OpenATV: LC_TIME wg jezyka GUI (asctime i tak po angielsku)
+        import locale
+        prev = locale.setlocale(locale.LC_TIME)
+        locale.setlocale(locale.LC_TIME, "pl_PL.UTF-8")
+    except Exception:  # noqa: BLE001 - brak polskiego locale w systemie
+        return
+    try:
+        assert scheduler._epgimport_last_import() == int(time.mktime((2026, 12, 2, 11, 43, 12, 0, 0, -1)))
+    finally:
+        locale.setlocale(locale.LC_TIME, prev)
+
+
+@pytest.mark.parametrize("value,expected", [("1796184000", 1796184000), ("0", 0), ("", 0), ("xyz", 0)])
+def test_epgimport_last_import_numbers_and_junk(monkeypatch, value, expected):
+    el = types.SimpleNamespace(value=value)
+    cfg = types.SimpleNamespace(plugins=types.SimpleNamespace(extra_epgimport=types.SimpleNamespace(last_import=el)))
+    monkeypatch.setitem(sys.modules, "Components.config", types.SimpleNamespace(config=cfg))
+    assert scheduler._epgimport_last_import() == expected

@@ -5,6 +5,7 @@
 #
 #   plmaker link            link od dostawcy (wpisywanie ukryte), zapis do sources.json (0600)
 #   plmaker update [media]  aktualizacja kanalow (albo filmow i seriali) w dzialajacej Enigmie
+#   plmaker epg             import programu TV (EPGImport) w dzialajacej Enigmie
 #   plmaker status          wersja, ostatnia aktualizacja, liczba kanalow, waznosc konta (bez sieci i sekretow)
 #   plmaker startup [clear] kanal startowy Enigmy: stan / wyczyszczenie (zlecenie dla dzialajacej Enigmy)
 #   plmaker help
@@ -34,6 +35,7 @@ Użycie:
                           wpisywany tekst nie jest widoczny; potem pytanie o aktualizację
   plmaker update          aktualizuj kanały w działającej Enigmie
   plmaker update media    aktualizuj filmy i seriale
+  plmaker epg             pobierz teraz program TV (EPG)
   plmaker status          wersja, ostatnia aktualizacja, liczba kanałów, ważność konta
   plmaker startup         kanał startowy Enigmy: czy jest jeszcze na liście kanałów
   plmaker startup clear   wyczyść kanał startowy (Enigma włączy ostatnio oglądany kanał)
@@ -277,6 +279,25 @@ def cmd_update(io: IO, args: List[str], wait_s: Optional[float] = None,
     return 0
 
 
+def cmd_epg(io: IO, args: List[str], wait_s: Optional[float] = None,
+            sleep: Callable[[float], None] = time.sleep) -> int:
+    """plmaker epg - zlecenie importu programu TV (EPGImport) dla dzialajacej Enigmy (watek GUI)."""
+    if args:
+        io.warn("Nieznana opcja: użyj „plmaker epg”.")
+        return 2
+    from . import remote
+    try:
+        p = remote.write_trigger(remote.EPG)
+    except OSError as exc:
+        io.warn("Błąd: nie mogę zapisać zlecenia (%s)." % exc.__class__.__name__)
+        return 3
+    io.say("Zlecono pobranie programu TV.")
+    if not _wait_taken(io, p, wait_s, sleep):
+        return 0
+    io.say("PLMaker przyjął zlecenie – wynik pokaże komunikat na telewizorze.")
+    return 0
+
+
 def _wait_taken(io: IO, p: str, wait_s: Optional[float], sleep: Callable[[float], None]) -> bool:
     """Czeka, az wtyczka przejmie plik zlecenia. False = jeszcze lezy (komunikat juz wypisany)."""
     from . import remote
@@ -392,6 +413,8 @@ def main(argv: Optional[List[str]] = None, io: Optional[IO] = None) -> int:
             return cmd_update(io, rest)
         if cmd == "status":
             return cmd_status(io, rest)
+        if cmd == "epg":
+            return cmd_epg(io, rest)
         if cmd == "startup":
             return cmd_startup(io, rest)
         if cmd in ("help", "-h", "--help", "pomoc"):

@@ -373,3 +373,77 @@ def test_t27_epg_candidates_from_last_update(http, monkeypatch):
     assert scores == sorted(scores, reverse=True)
     assert len(epg.list_candidates("TVN", limit=3)) <= 3
     assert not any(TEST_PASS in repr(c) for c in cands)
+
+
+# ------------------------------------------------------------------ zmiana serwera dostawcy
+
+def _stale_bouquet(cid, title):
+    name = "userbouquet.plmaker_live_%s.tv" % bouquet.live_category_key(cid)
+    with open(compat.path("/etc/enigma2/" + name), "w", encoding="utf-8") as f:
+        f.write("#NAME %s\n" % title)
+    idx = compat.path("/etc/enigma2/bouquets.tv")
+    with open(idx, "a", encoding="utf-8") as f:
+        f.write('#SERVICE 1:7:1:0:0:0:0:0:0:0:FROM BOUQUET "%s" ORDER BY bouquet\n' % name)
+    return name
+
+
+def test_selection_from_other_server_is_dropped_with_its_bouquets(http):
+    """Wybor uzgodniony z innym serwerem (np. zapisany po zmianie linku przez trwajaca aktualizacje):
+    nastepna aktualizacja zaczyna wybor od nowa, a bukiety starych kategorii znikaja."""
+    _run(_opts())
+    sel = selection.load()
+    assert sel.live.provider == settings.provider_fingerprint(TEST_BASE)
+    sel.live.provider = "0123456789ab"                  # inny serwer
+    for it in sel.live.items:
+        it.provider_name = "STARY " + it.provider_name  # te same ID, inne kategorie
+    stale = []
+    for i, title in enumerate(("IPTV FILMY I SERIALE", "IPTV DZIECI", "IPTV SPORT")):
+        cid = "990%d" % i
+        sel.live.items.append(selection.SelItem(id=cid, provider_name=title, on=True, missing_since=int(time.time())))
+        sel.live.known.append(cid)
+        stale.append(_stale_bouquet(cid, title))
+    selection.save(sel)
+    _run(_opts())
+    sel = selection.load()
+    assert not any(it.missing_since for it in sel.live.items)
+    assert not any(it.provider_name.startswith(("STARY", "IPTV")) for it in sel.live.items)
+    assert sum(1 for it in sel.live.items if it.on) == 18          # jak pierwsze pobranie
+    files = _etc_files()
+    idx = _read("/etc/enigma2/bouquets.tv")
+    for name in stale:
+        assert name not in files and name not in idx
+
+
+def test_legacy_mixed_selection_is_cleaned_with_bouquets(http):
+    """selection.json sprzed 2.1.7 (bez skrotu serwera), juz pomieszany: zaznaczone kategorie starego
+    serwera, ktore zniknely naraz, i ich bukiety znikaja przy pierwszej aktualizacji."""
+    _run(_opts())
+    sel = selection.load()
+    sel.live.provider = ""
+    on = sum(1 for it in sel.live.items if it.on)
+    stale = []
+    for i in range(on):                                 # tyle samo starych co nowych zaznaczonych (9 + 9 z dekodera)
+        cid = "980%d" % i
+        sel.live.items.append(selection.SelItem(id=cid, provider_name="IPTV STARA %d" % i, on=True,
+                                                missing_since=int(time.time()) - 86400))
+        sel.live.known.append(cid)
+        stale.append(_stale_bouquet(cid, "IPTV STARA %d" % i))
+    selection.save(sel)
+    _run(_opts())
+    sel = selection.load()
+    assert not any(it.missing_since for it in sel.live.items)
+    assert sum(1 for it in sel.live.items if it.on) == on
+    assert sel.live.provider == settings.provider_fingerprint(TEST_BASE)
+    files = _etc_files()
+    for name in stale:
+        assert name not in files
+
+
+def test_update_started_before_link_change_does_not_save_old_selection(http):
+    """Aktualizacja ze starym linkiem konczy sie po zapisaniu linku do innego serwera: nie nadpisuje
+    wyczyszczonego wyboru."""
+    settings.save_source(SourceConfig(link="http://inny.example.invalid:8080", username=TEST_USER,
+                                      password=TEST_PASS))
+    assert not os.path.exists(compat.path(selection.SELECTION_PATH))
+    _run(_opts())                                       # req.source = stary serwer (TEST_BASE)
+    assert not os.path.exists(compat.path(selection.SELECTION_PATH))

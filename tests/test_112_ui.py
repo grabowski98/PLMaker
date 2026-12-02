@@ -329,8 +329,120 @@ def test_first_run_yes_runs_delete_flow_then_continues(gui, backend, monkeypatch
     assert ran == [1]
 
 
+def _write_index(*names):
+    from PLMaker import compat
+    with open(os.path.join(compat.path(compat.ETC_E2), "bouquets.tv"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("#NAME User - bouquets (TV)\n")
+        for n in names:
+            f.write('#SERVICE 1:7:1:0:0:0:0:0:0:0:FROM BOUQUET "%s" ORDER BY bouquet\n' % n)
+
+
 def test_first_run_skipped_when_plmaker_bouquets_exist(gui, backend):
     ui = _ui()
+    _write_index("userbouquet.plmaker_live_c1.tv", "userbouquet.favourites.tv")
     ran = []
     ui.ask_first_run_bouquets(ui.as_owner(gui.session), lambda: ran.append(1))
     assert ran == [1] and not gui.session.opened("ChoiceBox")
+
+
+def test_first_run_pending_reads_only_indexes_and_saves_flag(gui, monkeypatch):
+    """Audyt ui-1: przy bukietach PLMakera flaga sie zapisuje, a pliki bukietow nie sa parsowane (watek GUI)."""
+    ui = _ui()
+    from PLMaker import bouquet, settings
+    calls = []
+    monkeypatch.setattr(bouquet, "_bouquet_info", lambda *a, **k: calls.append(a))
+    _write_index("userbouquet.plmaker_live_c1.tv", "userbouquet.inny.tv")
+    assert ui.first_run_pending() is False
+    assert calls == [] and settings.load_state().get(ui.FIRST_RUN_KEY) is True
+    monkeypatch.setattr(bouquet, "_read", lambda p: (_ for _ in ()).throw(AssertionError("czyta indeks")))
+    assert ui.first_run_pending() is False                         # flaga - nawet indeksy nieczytane
+
+
+def test_first_run_pending_other_bouquets_only(gui, monkeypatch):
+    ui = _ui()
+    from PLMaker import bouquet, settings
+    calls = []
+    monkeypatch.setattr(bouquet, "_bouquet_info", lambda *a, **k: calls.append(a))
+    _write_index("userbouquet.inny.tv")
+    assert ui.first_run_pending() is True
+    assert calls == [] and not settings.load_state().get(ui.FIRST_RUN_KEY)
+    _write_index()
+    assert ui.first_run_pending() is False
+
+
+# ------------------------------------------------------------------ audyt ui-1: usuwanie pod blokada workera
+
+def test_delete_all_runs_under_worker_lock_and_reloads_in_on_done(gui, monkeypatch):
+    ui = _ui()
+    from PLMaker import bouquet, worker
+    seen = []
+
+    def delete(files, backup_tag, reload=True):
+        seen.append(("delete", worker.get_worker().is_running(), reload))
+        return "/etc/enigma2/plmaker/backup/x-wszystkie"
+
+    monkeypatch.setattr(bouquet, "list_all_bouquets",
+                        lambda include_dvb=False: [dict(b) for b in BQS if include_dvb or b["is_iptv_only"]])
+    monkeypatch.setattr(bouquet, "delete_bouquets", delete)
+    monkeypatch.setattr(bouquet, "reload_enigma",
+                        lambda: seen.append(("reload", worker.get_worker().is_running())))
+    ui, menu = _menu(gui)
+    s = gui.session
+    menu._run("remove_all")
+    s.choose("Wszystkie bukiety IPTV")
+    s.top().keyApply()
+    s.answer(True)
+    # blokada wzieta w trakcie usuwania, bez reloadBouquets w watku tla; przeladowanie dopiero w on_done
+    assert seen == [("delete", True, False), ("reload", False)]
+    assert not worker.get_worker().is_running()
+
+
+def test_delete_all_busy_worker_does_not_delete(gui, backend):
+    ui, menu = _menu(gui)
+    from PLMaker import worker
+    s = gui.session
+    menu._run("remove_all")
+    s.choose("Wszystkie bukiety IPTV")
+    s.top().keyApply()
+    w = worker.get_worker()
+    w._lock.acquire()                     # aktualizacja ruszyla w trakcie podgladu/pytania
+    try:
+        s.answer(True)
+        assert backend["delete"] == []
+        assert "Trwa aktualizacja" in dialog_text(s.top())
+    finally:
+        w._lock.release()
+
+
+def test_first_run_yes_then_update_can_start(gui, backend, monkeypatch):
+    ui = _ui()
+    from PLMaker import bouquet, worker
+    monkeypatch.setattr(bouquet, "list_all_bouquets",
+                        lambda include_dvb=False: [dict(b) for b in BQS if not b["is_plmaker"]
+                                                   and (include_dvb or b["is_iptv_only"])], raising=False)
+    running = []
+    ui.ask_first_run_bouquets(ui.as_owner(gui.session), lambda: running.append(worker.get_worker().is_running()))
+    s = gui.session
+    s.choose("Tak, usuń wszystkie")
+    s.choose("Wszystkie bukiety IPTV")
+    s.top().keyApply()
+    s.answer(True)
+    s.answer()
+    assert backend["delete"] and running == [False]                # blokada zwolniona przed then()
+
+
+def test_delete_all_list_read_in_thread(gui, backend, monkeypatch):
+    ui = _ui()
+    from PLMaker import compat
+    threaded = []
+    orig = compat.run_in_thread
+
+    def spy(fn, *a, **k):
+        threaded.append(getattr(fn, "__name__", "?"))
+        return orig(fn, *a, **k)
+
+    monkeypatch.setattr(compat, "run_in_thread", spy)
+    ui, menu = _menu(gui)
+    menu._run("remove_all")
+    gui.session.choose("Wszystkie bukiety IPTV")
+    assert "list_bouquets_for" in threaded and isinstance(gui.session.top(), ui.PLMakerPreview)

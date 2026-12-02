@@ -59,6 +59,10 @@ TOAST_S = 4
 SEEK_JUMP_S = 15             # zmiana pozycji wieksza niz tyle na takt = przewijanie (nie zaciecie)
 START_GRACE_S = 8            # przed pierwsza klatka/pozycja: kanal IPTV czesto startuje 2-6 s - nie restartujemy
 RELAY_MARGIN_S = 15          # eksperymentalny przekaznik: sam laczy sie ponownie - straznik czeka dluzej
+# Nagrywanie IPTV timerem Enigmy: sprawdzane w watku GUI co tyle ms (iptv_recording() czyta tylko flage - test
+# strumieni w tle nie otwiera drugiego polaczenia na koncie z 1 polaczeniem w trakcie nagrania).
+REC_CHECK_MS = 10000
+_native_recording = [False]
 
 # iPlayableService (enigma) - wartosci zapasowe, gdy modul niedostepny
 _EV_FALLBACK = {"evStart": 0, "evEnd": 1, "evTunedIn": 2, "evTuneFailed": 3, "evUpdatedEventInfo": 4,
@@ -99,10 +103,48 @@ def iptv_playing() -> bool:
     return mon is not None and getattr(mon, "info", None) is not None
 
 
+def _native_iptv_recording(session) -> bool:
+    """TYLKO watek GUI: trwa timer nagrywania Enigmy (RecordTimer, stan 2 = StateRunning) na usludze IPTV
+    (4097/5001/5002/8193 z adresem http)."""
+    rt = getattr(getattr(session, "nav", None), "RecordTimer", None)
+    for t in list(getattr(rt, "timer_list", None) or ()):
+        try:
+            if int(getattr(t, "state", 0)) != 2:
+                continue
+        except (TypeError, ValueError):
+            continue
+        if pdata.parse_iptv_ref(str(getattr(t, "service_ref", ""))) is not None:
+            return True
+    return False
+
+
+def iptv_recording() -> bool:
+    """Trwa nagrywanie IPTV: timer Enigmy (flaga z watku GUI, SessionMonitor._recTick), rejestrator PLMaker albo
+    nagrywanie przez przekaznik (B13). Bez wywolan API Enigmy - bezpieczne z watku tla."""
+    import sys
+    if _native_recording[0]:
+        return True
+    mod = sys.modules.get("%s.relay" % __package__)
+    try:
+        r = mod.get_relay() if mod is not None else None
+        if r is not None and r.running and r.recording_url() is not None:
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    mod = sys.modules.get("%s.recorder" % __package__)
+    rec = getattr(mod, "_recorder", None) if mod is not None else None
+    try:
+        if rec is not None and any(r.get("status") == mod.RECORDING for r in rec.list()):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def single_connection_busy() -> bool:
-    """Konto z 1 polaczeniem i trwa ogladanie IPTV: drugie polaczenie (test strumieni, pobieranie)
-    przerwaloby obraz."""
-    return iptv_playing() and cached_max_connections() == 1
+    """Konto z 1 polaczeniem i trwa ogladanie albo nagrywanie IPTV: drugie polaczenie (test strumieni, pobieranie)
+    przerwaloby obraz albo nagranie."""
+    return (iptv_playing() or iptv_recording()) and cached_max_connections() == 1
 
 
 def _check_connections(options):
@@ -193,6 +235,7 @@ class SessionMonitor(object):
         self._last_service_getter = last_service_getter or _last_service
         self.boot_timer = None
         self.boot_tries = 0
+        self.rec_timer = None
         self.ev = _events()
         self.timer = compat.new_timer(self.tick)
         self.restart_timer = compat.new_timer(self._restartPlay)
@@ -253,6 +296,10 @@ class SessionMonitor(object):
         if self.boot_timer is None and self.boot_tries == 0:
             self.boot_timer = compat.new_timer(self._bootCheck)
             self.boot_timer.start(BOOT_CHECK_S * 1000, True)
+        if self.rec_timer is None:
+            self.rec_timer = compat.new_timer(self._recTick)
+        self.rec_timer.start(REC_CHECK_MS, False)
+        self._recTick()
         logger.info("Watchdog strumienia: wlaczony=%s, prog %d s", self.enabled, self.seconds)
         return True
 
@@ -264,6 +311,8 @@ class SessionMonitor(object):
             events.remove(self._onEvent)
         self.hooked = False
         self._stopTimers()
+        self._stopRecTimer()
+        _native_recording[0] = False
         self._gen += 1
         self.restarting = False
         if self._toast is not None:
@@ -273,6 +322,17 @@ class SessionMonitor(object):
         """Zamykanie Enigmy: bez prob i timerow (stop() zrobi reszte w haku zamykania)."""
         self.restarting = False
         self._stopTimers()
+        self._stopRecTimer()
+
+    def _stopRecTimer(self):
+        """rec_timer tylko przy stop()/zamykaniu: _stopTimers wolane jest tez przy przejsciu na kanal DVB albo
+        w czuwanie - a wlasnie wtedy timer Enigmy czesto nagrywa IPTV w tle (flaga musi sie odswiezac)."""
+        t = getattr(self, "rec_timer", None)
+        if t is not None:
+            try:
+                t.stop()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _stopTimers(self):
         for t in (self.timer, self.restart_timer, self._alt_timer, getattr(self, "boot_timer", None)):
@@ -310,8 +370,9 @@ class SessionMonitor(object):
     def _onEvent(self, ev):
         try:
             if compat.is_shutting_down():
-                self._quiesce()
-                return
+                if compat.shutdown_final():
+                    self._quiesce()
+                return                   # samo pytanie o restart ('Nie' wraca do pracy): timery zostaja
             if self.restarting:
                 # czekamy z ponowna proba (do 15 s) - jesli w tym czasie uzytkownik przelaczyl kanal,
                 # rezygnujemy z proby i zajmujemy sie nowa usluga
@@ -607,11 +668,21 @@ class SessionMonitor(object):
             pass
         return False
 
+    def _recTick(self):
+        """eTimer (watek GUI): czy timer Enigmy nagrywa teraz usluge IPTV - flaga dla iptv_recording()."""
+        if compat.is_shutting_down():
+            return
+        try:
+            _native_recording[0] = _native_iptv_recording(self.session)
+        except Exception:  # noqa: BLE001 - wyjatek w eTimer = BSOD
+            _native_recording[0] = False
+
     # ------------------------------------------------------------ takt co 2 s
     def tick(self):
         if compat.is_shutting_down():
-            self._quiesce()
-            return
+            if compat.shutdown_final():
+                self._quiesce()
+            return                       # samo pytanie o restart: bez proby, ale rec_timer dalej tyka
         if self.info is None or self.restarting:
             return
         now = self.clock()
@@ -866,6 +937,10 @@ class SessionMonitor(object):
         if self._playerOwns():
             self._cancelRestart()          # w trakcie czekania otwarto PLMaker Player - on decyduje
             return
+        if self.max_conn == 1 and _relay_serves(self.info):
+            logger.info("Watchdog: przekaznik ma juz polaczenie do tego kanalu (nagrywanie) - wlaczam bez czekania")
+            self._doPlay()
+            return
         if self.max_conn == 1 and self.check_cons and self._cons_check and self.outage_start is not None \
                 and self.cons_checked != self.attempt:
             # konto z 1 polaczeniem: jedno zapytanie do panelu na probe - czy zwolnil juz stare polaczenie
@@ -898,6 +973,12 @@ class SessionMonitor(object):
         except (TypeError, ValueError):
             active, maximum = None, None
         if active is not None and maximum and active >= maximum:
+            if _relay_serves(self.info):
+                # to polaczenie przekaznika (nagrywanie tego kanalu) - ponowne wlaczenie dolaczy do niego
+                logger.info("Watchdog: przekaznik ma juz polaczenie do tego kanalu (nagrywanie) - wlaczam bez "
+                            "czekania")
+                self._doPlay()
+                return
             if self._waitSlot(active, maximum):
                 return
             logger.info("Watchdog: panel liczy jeszcze polaczenie (%s z %s) - czekam dluzej", active, maximum)
@@ -952,6 +1033,23 @@ def _relay_wake_pending() -> bool:
         return False
     try:
         return bool(mod.wake_pending())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _relay_serves(info) -> bool:
+    """B13: usluga grana przez przekaznik, ktory ma juz polaczenie do tego strumienia (nagrywanie) - ponowne
+    wlaczenie dolaczy do niego, wolne miejsce u dostawcy niepotrzebne. Modul tylko gdy juz zaladowany."""
+    if not info or not info.get("relay"):
+        return False
+    import sys
+    mod = sys.modules.get("%s.relay" % __package__)
+    if mod is None:
+        return False
+    try:
+        r = mod.get_relay()
+        rec = r.recording_url() if r is not None and r.running else None
+        return bool(rec) and mod.same_stream(rec, info.get("url", ""))
     except Exception:  # noqa: BLE001
         return False
 

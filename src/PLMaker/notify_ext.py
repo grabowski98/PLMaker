@@ -89,13 +89,36 @@ def _coerce(key: str, value):
             return bool(value)
         if isinstance(default, int):
             return int(value)
+        if key == "webui_pin":            # spacja z klawiatury ekranowej = PIN po cichu zamieniany na losowy
+            return str(value).strip()
         return str(value)
     except (TypeError, ValueError):
         return default
 
 
+def _guard_existing(p: str) -> None:
+    """Przed zapisem: istniejacy, ale nieczytelny plik nie moze zostac nadpisany domyslnymi (zginalby staly
+    PIN panelu i tokeny). Blad odczytu -> wyjatek (nic nie zapisujemy); uszkodzony JSON -> kopia obok."""
+    if not os.path.exists(p):
+        return
+    try:
+        with open(p, "rb") as fh:
+            raw = fh.read()
+    except OSError as exc:
+        raise OSError("extras.json nieczytelny (%s) - zapis wstrzymany" % exc.__class__.__name__)
+    try:
+        data = json.loads(raw.decode("utf-8-sig")) if raw.strip() else {}
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        bad = p + ".uszkodzony"
+        compat.atomic_write_bytes(bad, raw, 0o600)
+        _log.warning("extras.json uszkodzony - kopia w %s, zapis nowego", os.path.basename(bad))
+
+
 def save_extras(values: dict) -> dict:
     """Scala values z biezacymi i zapisuje atomowo (0600). Zwraca nowy stan."""
+    _guard_existing(compat.path(EXTRAS_PATH))
     cur = load_extras()
     for k, v in (values or {}).items():
         cur[k] = _coerce(k, v) if k in EXTRA_DEFAULTS else v

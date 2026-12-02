@@ -25,7 +25,7 @@ _handler = None
 # ---------------------------------------------------------------- maskowanie
 
 _QUERY_RE = re.compile(r"(?i)(?<![\w-])(username|password|user|pass|passwd|pwd|token)=([^&\s\"'#<>]+)")
-_PATH_RE = re.compile(r"(?i)/(live|movie|series|timeshift)/([^/\s?#\"'<>]+)/([^/\s?#\"'<>]+)/")
+_PATH_RE = re.compile(r"(?i)/(live|movie|series|timeshift|playlist)/([^/\s?#\"'<>]+)/([^/\s?#\"'<>]+)/")
 _USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://)([^/\s:@\"'<>]+):([^/\s@\"'<>]+)@")
 # ukryty Xtream bez prefiksu: http://host:port/USER/PASS/123(.ts)
 _HIDDEN_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.\-]*://[^/\s\"'<>]+)/([^/\s?#\"'<>]+)/([^/\s?#\"'<>]+)/(\d+(?:\.[a-z0-9]{1,5})?)(?=$|[\s?#\"'<>])")
@@ -103,9 +103,41 @@ def looks_secret(segment: str) -> bool:
     return len(s) >= 20
 
 
+_PATH_TECH_TOKENS = ("m3u_plus", "m3u", "m3u8", "ts", "hls", "mpegts")
+
+
+def link_path_credentials(link) -> list:
+    """Login/haslo zapisane w sciezce linku (oryginal i po unquote), niezaleznie od looks_secret:
+    http://host:port/USER/PASS (jak galaz e detect_source) i XUI http://host:port/playlist/USER/PASS/m3u_plus.
+    Pomija tokeny techniczne (m3u_plus, m3u8, ts...) i wartosci krotsze niz 2 znaki."""
+    try:
+        from urllib.parse import unquote, urlsplit
+        parts = urlsplit(str(link or "").strip())
+    except ValueError:
+        return []
+    if not parts.scheme or not parts.netloc:
+        return []
+    segs = [s for s in parts.path.split("/") if s]
+    if len(segs) == 2 and "." not in segs[1] and not parts.query:
+        picked = segs
+    elif len(segs) >= 3 and segs[0].lower() == "playlist":
+        picked = segs[1:3]
+    else:
+        return []
+    out = []
+    for seg in picked:
+        if len(seg) < 2 or seg.lower() in _PATH_TECH_TOKENS:
+            continue
+        for v in (seg, unquote(seg)):
+            if len(v) >= 2 and v not in out:
+                out.append(v)
+    return out
+
+
 def mask_link(url) -> str:
     """Do wyswietlania linku zrodla (UI, log): bez query, a gdy sciezka wyglada na zawierajaca token
-    (np. http://h/playlist/AbC123xyz/m3u_plus) - tylko scheme://host:port/***."""
+    (np. http://h/playlist/AbC123xyz/m3u_plus) albo login/haslo (http://h/USER/PASS) - tylko
+    scheme://host:port/***."""
     text = mask_url(url)
     try:
         from urllib.parse import urlsplit
@@ -118,7 +150,7 @@ def mask_link(url) -> str:
         for item in (parts.query or "").split("&"):
             if "=" in item:
                 values.append(item.split("=", 1)[1])
-        if any(looks_secret(s) for s in segs + values):
+        if link_path_credentials(raw) or any(looks_secret(s) for s in segs + values):
             host = parts.hostname or ""
             if ":" in host:
                 host = "[%s]" % host

@@ -283,6 +283,24 @@ def test_controller_stop_eof_next(e2root):
     assert film.eof() is None
 
 
+def test_controller_pending_resume_seek_keeps_position(e2root):
+    # Audyt player: wyjscie przed skokiem "Wznow od" nie kasuje zapamietanej pozycji
+    item = {"kind": "vod", "id": 77}
+    c = pdata.PlaybackController([item], 0)
+    c.store.set_resume(item, 3600, 8160)
+    c.started()
+    c.expect_seek(3600)
+    c.update(2, 0)
+    c.update(None, None)
+    assert c.stop() == 3600 and c.store.get_resume(item) == 3600
+    c.seek_done()
+    c.update(3700, 8160)
+    assert c.stop() == 3700 and c.store.get_resume(item) == 3700
+    c.expect_seek(0)                             # start od poczatku: dotychczasowe zachowanie
+    c.update(2)
+    assert c.stop() == 0 and c.store.get_resume(item) == 0
+
+
 def test_countdown():
     ticks, done = [], []
     cd = pdata.Countdown(3, ticks.append, lambda: done.append(True))
@@ -657,3 +675,160 @@ def test_warm_search_prepares_catalogue_and_index(client):
     idx_before = client._index["vod"][1]
     assert client.search("testowy film")
     assert client.http.count() == n and client._index["vod"][1] is idx_before
+
+
+def test_searching_text_does_not_read_catalogue_from_disk(ui, monkeypatch):
+    """2.1.7: tekst "Szukam…" w watku GUI nie wczytuje katalogu z dysku (gzip + JSON dziesiatek MB)."""
+    import types
+    start = ui.mod.open_player(ui.session)
+    c = start.ctx.client
+    fresh = type(c)(c.source, http=c.http, options=c.options)
+    assert fresh.catalog_known() is False
+    c.warm_search()                                          # katalog na dysku
+    fresh = type(c)(c.source, http=c.http, options=c.options)
+    reads = []
+    real = provider.DiskCache.get_with_age
+    monkeypatch.setattr(provider.DiskCache, "get_with_age", lambda self, k: reads.append(k) or real(self, k))
+    scr = types.SimpleNamespace(ctx=types.SimpleNamespace(client=fresh))
+    assert ui.mod.PlayerScreen._searchingText(scr) == ui.mod.SEARCHING_LOCAL
+    assert reads == [] and fresh._mem == {}
+
+
+def test_gui_next_episode_resume_exit_keeps_position(ui):
+    """2.1.7: EXIT na pytaniu o wznowienie nastepnego odcinka zamyka odtwarzacz i nie rusza jego pozycji."""
+    series, det = _open_series_detail(ui)
+    first_ep = [r[1] for r in det.rows].index("ep")
+    second = det.episodes[1]
+    store = pdata.get_store()
+    store.set_resume(second, 754, 2700)
+    store.save()
+    det["actions_list"].moveToIndex(first_ep)
+    _press(det, "ok")
+    pl = ui.session.top()
+    ui.nav.pos = ui.nav.length
+    pl.doEofInternal(True)
+    assert type(ui.session.top()).__name__ == "NextEpisodeScreen"
+    ui.session.run_timers(rounds=12)                         # odliczanie -> pytanie o wznowienie
+    box = ui.session.top()
+    assert type(box).__name__ == "ChoiceBox"
+    box.close(None)                                          # EXIT
+    assert ui.session.top() is det                           # bez martwego odtwarzacza
+    assert pl.pm.index == 0
+    assert store.get_resume(second) == 754 and not store.is_watched(second)
+
+
+# ====================================================================== audyt lens-gui-blocking: indeks wyszukiwania na dysku
+
+def _big_catalogue():
+    cats_v = [{"category_id": "1", "category_name": "PL| FILMY LEKTOR"},
+              {"category_id": "2", "category_name": "EN| MOVIES"}, {"category_id": "3", "category_name": "KIDS"}]
+    cats_s = [{"category_id": "11", "category_name": "PL| SERIALE"}, {"category_id": "12", "category_name": "DE| SERIEN"}]
+    names = ["Matrix", "The Matrix Reloaded", "Matrix.Revolutions", "Mroczny_Rycerz", "Szybcy & Wściekli",
+             "Łowcy Głów", "Przygoda"]
+    tags = ["PL", "PL LEKTOR", "EN", "", "[DE]", "4K PL", "PL SUB"]
+    vod, ser = [], []
+    for i in range(1500):
+        name = "%s %s %d (%d)" % (tags[i % 7], names[i % 7], i // 7, 1990 + i % 30)
+        vod.append({"stream_id": 5000 + i, "name": name.strip(), "category_id": "123"[i % 3],
+                    "container_extension": "mkv", "added": str(1700000000 + i)})
+    for i in range(500):
+        ser.append({"series_id": 9000 + i, "name": "%s %s serial %d" % (tags[i % 7], names[i % 5], i),
+                    "category_id": ("11", "12")[i % 2], "last_modified": str(1700000000 + i)})
+    return cats_v, vod, cats_s, ser
+
+
+def _old_search(client, query, lang_filter="all", hidden_category=None):
+    """Wyszukiwanie sprzed poprawki (normalizacja calego katalogu) - wzorzec wynikow."""
+    q = pdata.clean_query(query).strip()
+    words = q.split()
+    items = client.all_vod() + client.all_series()
+    names = {"vod": client._cat_names("get_vod_categories"), "series": client._cat_names("get_series_categories")}
+    out, seen = [], set()
+    for item in items:
+        title = pdata.fold(item.get("title_clean") or pdata.parse_title(item.get("name"))[0])
+        if q not in title and not all(w in title for w in words):
+            continue
+        key = pdata.item_key(item)
+        if key in seen or not pdata.lang_filter_match(item, lang_filter):
+            continue
+        if hidden_category is not None and hidden_category(names[item["kind"]].get(item.get("category_id"), "")):
+            continue
+        seen.add(key)
+        out.append(item)
+    out.sort(key=lambda i: pdata.search_rank(i, query))
+    return out[:pdata.SEARCH_LIMIT]
+
+
+def test_search_index_shared_between_player_openings(e2root, xtream_source, secrets, monkeypatch):
+    """Kolejne otwarcie Playera nie normalizuje calego katalogu (minuta CPU na H11S) - indeks z dysku,
+    normalizowane tylko trafienia; wyniki takie same jak przed poprawka."""
+    cats_v, vod, cats_s, ser = _big_catalogue()
+    routes = [(r"action=get_vod_categories", cats_v), (r"action=get_series_categories", cats_s),
+              (r"action=get_vod_streams", vod), (r"action=get_series", ser)] + list(DEFAULT_ROUTES)
+    http = FakeHttp(routes=routes)
+    pdata.PlayerClient(xtream_source, http=http, options=Options.defaults()).refresh_library()
+    counted = []
+    for name in ("norm_vod_streams", "norm_series_list"):
+        real = getattr(pdata, name)
+        monkeypatch.setattr(pdata, name, lambda data, *a, _r=real, **k: counted.append(len(data)) or _r(data, *a, **k))
+    monkeypatch.setitem(pdata.PlayerClient._SEARCH_KINDS, "vod", pdata.PlayerClient._SEARCH_KINDS["vod"][:3]
+                        + (pdata.norm_vod_streams,))
+    monkeypatch.setitem(pdata.PlayerClient._SEARCH_KINDS, "series", pdata.PlayerClient._SEARCH_KINDS["series"][:3]
+                        + (pdata.norm_series_list,))
+    queries = ["matrix", "PL lektor matrix", "matrix 12", "lowcy glow", "szybcy wsciekli", "rycerz", "revolutions"]
+    results = {}
+    for _open in range(2):
+        c = pdata.PlayerClient(xtream_source, http=http, options=Options.defaults())
+        c.warm_search()
+        for q in queries:
+            got = c.search(q)
+            results.setdefault(q, []).append([pdata.item_key(i) for i in got])
+    assert sum(counted) == sum(len(r) for both in results.values() for r in both)   # tylko trafienia
+    hidden = lambda cname: "DE" in cname        # noqa: E731
+    c = pdata.PlayerClient(xtream_source, http=http, options=Options.defaults())
+    for q in queries:
+        old = [pdata.item_key(i) for i in _old_search(c, q)]
+        assert old and results[q] == [old, old], q
+        assert ([pdata.item_key(i) for i in c.search(q, "pl", hidden_category=hidden)]
+                == [pdata.item_key(i) for i in _old_search(c, q, "pl", hidden)])
+        assert ([pdata.item_key(i) for i in c.search(q, "foreign")]
+                == [pdata.item_key(i) for i in _old_search(c, q, "foreign")])
+    got = c.search("matrix")[0]
+    assert got == [i for i in c.all_vod() + c.all_series() if pdata.item_key(i) == pdata.item_key(got)][0]
+
+
+def test_search_index_rebuilt_after_catalogue_change(e2root, xtream_source, secrets):
+    cats_v, vod, cats_s, ser = _big_catalogue()
+    box = {"vod": vod}
+    routes = [(r"action=get_vod_categories", cats_v), (r"action=get_series_categories", cats_s),
+              (r"action=get_vod_streams", lambda url: box["vod"]), (r"action=get_series", ser)] + list(DEFAULT_ROUTES)
+    http = FakeHttp(routes=routes)
+    pdata.PlayerClient(xtream_source, http=http, options=Options.defaults()).refresh_library()
+    c = pdata.PlayerClient(xtream_source, http=http, options=Options.defaults())
+    assert not c.search("nowosc zupelna")
+    box["vod"] = vod + [{"stream_id": 99999, "name": "PL Nowość Zupełna (2026)", "category_id": "1"}]
+    pdata.PlayerClient(xtream_source, http=http, options=Options.defaults()).refresh_library()
+    c = pdata.PlayerClient(xtream_source, http=http, options=Options.defaults())
+    assert [pdata.item_key(i) for i in c.search("nowosc zupelna")] == ["vod:99999"]
+
+
+def test_search_index_on_disk_is_chunkable_list(e2root, xtream_source, secrets):
+    """Audyt przeglad: indeks zapisany jako slownik {"sig","rows"} szedl przez jedno json.dumps/json.loads
+    kilku MB (GIL - zamrozony obraz przy otwarciu Playera). Lista [odcisk, wiersze...] - koperta "v":[ czytana
+    kawalkami przez DiskCache."""
+    import gzip
+    from PLMaker import provider
+    cats_v, vod, cats_s, ser = _big_catalogue()
+    routes = [(r"action=get_vod_categories", cats_v), (r"action=get_series_categories", cats_s),
+              (r"action=get_vod_streams", vod), (r"action=get_series", ser)] + list(DEFAULT_ROUTES)
+    http = FakeHttp(routes=routes)
+    c = pdata.PlayerClient(xtream_source, http=http, options=Options.defaults())
+    c.refresh_library()
+    for tag in ("vod", "series"):
+        key = c._key("search_index", kind=tag)
+        raw = gzip.decompress(open(c.cache._path(key), "rb").read()).decode("utf-8")
+        assert provider._CACHE_HEAD.match(raw), raw[:80]
+        got = c.cache.get(key)
+        assert isinstance(got, list) and isinstance(got[0], str) and all(isinstance(r, list) for r in got[1:])
+    c2 = pdata.PlayerClient(xtream_source, http=http, options=Options.defaults())
+    assert [pdata.item_key(i) for i in c2.search("matrix")] == [pdata.item_key(i) for i in c.search("matrix")]

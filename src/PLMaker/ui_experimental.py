@@ -325,8 +325,9 @@ class PLMakerExperimentalPage(PLMakerSetupPage):
                 self._refreshSummaries()
                 webui.show_pin_on_tv()
 
-        self._choose("Panel WWW", [("OK", "ok"), ("Nowy PIN (wyloguje telefony)", "new")], answer,
-                     text=webui.pin_text())
+        # staly PIN z ustawien zostaje - przycisk tylko wylogowuje (zmiana PIN-u: pole "Stały PIN panelu")
+        new_label = "Wyloguj telefony" if webui.configured_pin() else "Nowy PIN (wyloguje telefony)"
+        self._choose("Panel WWW", [("OK", "ok"), (new_label, "new")], answer, text=webui.pin_text())
 
     # ------------------------------------------------------------------ zapis
     def _extraValues(self) -> dict:
@@ -335,6 +336,8 @@ class PLMakerExperimentalPage(PLMakerSetupPage):
             el = self._els.get(key)
             if el is not None:
                 out[key] = el.value
+                if key == "webui_pin":
+                    out[key] = str(el.value or "").strip()     # zapisany ma byc ten sam, ktory przeszedl walidacje
                 if key in _INT_KEYS:
                     lo, hi = _INT_KEYS[key]
                     try:
@@ -345,7 +348,8 @@ class PLMakerExperimentalPage(PLMakerSetupPage):
 
     def _validate(self, values) -> str:
         pin = str(values.get("webui_pin") or "").strip()
-        if pin and not (len(pin) == 6 and pin.isdigit()):
+        # tylko cyfry ASCII (str.isdigit() przepuszcza np. cyfry arabskie - panel zamienilby PIN na losowy)
+        if pin and not (len(pin) == 6 and all("0" <= ch <= "9" for ch in pin)):
             return WEBUI_PIN_BAD
         return ""
 

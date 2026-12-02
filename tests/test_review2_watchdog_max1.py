@@ -330,6 +330,85 @@ def test_streamtest_does_not_open_stream_when_single_connection_busy():
     assert len(probes) == 1
 
 
+def test_streamtest_skips_during_iptv_recording_on_single_connection(e2root, monkeypatch):
+    # Audyt provider: nic nie gra (czuwanie / satelita), ale trwa nagrywanie IPTV - test strumieni otwieral
+    # kilkadziesiat polaczen na koncie z 1 polaczeniem (urwane nagranie albo wersje "nie dziala")
+    _state(e2root, 1)
+    monkeypatch.setattr(watchdog, "_monitor", None)
+    rel = type("R", (), {"running": True, "url": "http://h/live/u/p/1.ts",
+                         "recording_url": lambda self: self.url})()
+    monkeypatch.setitem(sys.modules, "PLMaker.relay", types.SimpleNamespace(get_relay=lambda: rel))
+    probes = []
+    ch = type("C", (), {"stream_url": "http://x/live/u/p/1.ts", "stream_id": 1})()
+    streamtest._cancel.clear()
+    state = streamtest.run([[ch, ch]], None, {}, probe_fn=lambda h, u: probes.append(u) or {"ok": True})
+    assert probes == [] and state[streamtest.STATE_KEY]["tested"] == 0
+    streamtest._cancel.clear()
+    rel.url = None                                            # nagranie sie skonczylo
+    assert not watchdog.single_connection_busy()
+    # rejestrator PLMaker (wlasne polaczenie) w trakcie nagrania
+    rec = types.SimpleNamespace(RECORDING="recording",
+                                _recorder=types.SimpleNamespace(list=lambda: [{"status": "recording"}]))
+    monkeypatch.setitem(sys.modules, "PLMaker.recorder", rec)
+    assert watchdog.single_connection_busy()
+    _state(e2root, 2)
+    assert not watchdog.single_connection_busy()               # konto z 2 polaczeniami - test moze isc
+
+
+def test_native_iptv_recording_flag_set_in_gui_tick(e2root, monkeypatch):
+    # Audyt provider: timer nagrywania Enigmy czytany tylko w watku GUI (eTimer), watek testu czyta flage
+    _state(e2root, 1)
+    monkeypatch.setattr(watchdog, "_monitor", None)
+    monkeypatch.setitem(sys.modules, "PLMaker.relay", None)
+    monkeypatch.setitem(sys.modules, "PLMaker.recorder", None)
+    entry = types.SimpleNamespace(state=2, service_ref=LIVE)
+    nav = Nav()
+    nav.RecordTimer = types.SimpleNamespace(timer_list=[entry])
+    m = watchdog.SessionMonitor(Session(nav), options_getter=lambda: None, clock=Clock(), notify=lambda t: None)
+    try:
+        assert m.start() and m.rec_timer.isActive()
+        assert watchdog.iptv_recording() and watchdog.single_connection_busy()
+        entry.service_ref = DVB                                # nagrywanie satelity - nie zajmuje konta IPTV
+        m.rec_timer.fire()
+        assert not watchdog.iptv_recording()
+        entry.service_ref, entry.state = LIVE, 0               # timer IPTV dopiero czeka
+        m.rec_timer.fire()
+        assert not watchdog.iptv_recording()
+        entry.state = 2
+        m.rec_timer.fire()
+        assert watchdog.iptv_recording()
+    finally:
+        m.stop()
+    assert not watchdog.iptv_recording() and not m.rec_timer.isActive()
+
+
+def test_native_recording_flag_survives_zap_to_dvb_and_standby(e2root, monkeypatch):
+    # Audyt przeglad: _evaluate przy kanale spoza IPTV (DVB, czuwanie = brak uslugi) wola _stopTimers - rec_timer
+    # tez stawal i flaga zostawala na stale (test strumieni w tle mylil sie do restartu Enigmy)
+    _state(e2root, 1)
+    monkeypatch.setattr(watchdog, "_monitor", None)
+    monkeypatch.setitem(sys.modules, "PLMaker.relay", None)
+    monkeypatch.setitem(sys.modules, "PLMaker.recorder", None)
+    entry = types.SimpleNamespace(state=0, service_ref=LIVE)
+    nav = Nav(LIVE2)
+    nav.RecordTimer = types.SimpleNamespace(timer_list=[entry])
+    m = watchdog.SessionMonitor(Session(nav), options_getter=lambda: None, clock=Clock(), notify=lambda t: None)
+    try:
+        assert m.start() and m.rec_timer.isActive()
+        nav.zap(DVB)                                           # przejscie na satelite
+        nav.zap(None)                                          # czuwanie: nic nie gra
+        assert m.rec_timer.isActive()
+        entry.state = 2                                        # timer Enigmy zaczyna nagrywac IPTV w tle
+        m.rec_timer.fire()
+        assert watchdog.iptv_recording() and watchdog.single_connection_busy()
+        entry.state = 3                                        # koniec nagrania
+        m.rec_timer.fire()
+        assert not watchdog.iptv_recording()
+    finally:
+        m.stop()
+    assert not m.rec_timer.isActive()
+
+
 def test_download_warns_on_single_connection(e2root, monkeypatch):
     _state(e2root, 1)
     dest = compat.path("/media/hdd/movie")

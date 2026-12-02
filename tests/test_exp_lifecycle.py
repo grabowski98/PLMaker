@@ -183,8 +183,24 @@ def test_episodes_lifecycle(env):
     episodes_watch.reset_watch()
 
 
-def test_feed_lifecycle(env):
+def test_feed_hidden_and_not_written_until_published(env):
+    """Feed na GitHub Pages nie istnieje (404): przelacznik ukryty, plik nie powstaje, stary jest sprzatany."""
     from PLMaker import feed
+    assert feed.FEED_PUBLISHED is False
+    rows = [r[0] for r in settings.page_rows("SX", lambda k: True)]
+    assert "feed_enabled" not in rows and "hdr_exp_feed" not in rows
+    os.makedirs(compat.path(feed.OPKG_DIR))
+    assert _toggle(env, "feed_enabled", True) == []
+    assert not os.path.exists(feed.conf_path())
+    compat.atomic_write_text(feed.conf_path(), feed.conf_text(), 0o644)      # z 2.1.4-2.1.6
+    experimental.start(None, env)
+    assert not os.path.exists(feed.conf_path())
+
+
+def test_feed_lifecycle(env, monkeypatch):
+    from PLMaker import feed
+    monkeypatch.setattr(feed, "FEED_PUBLISHED", True)
+    assert "feed_enabled" in [r[0] for r in settings.page_rows("SX", lambda k: True)]
     notices = _toggle(env, "feed_enabled", True)
     assert notices and "opkg" in notices[0]                   # system bez opkg: komunikat, nic nie zapisane
     env.feed_enabled = False

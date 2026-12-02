@@ -172,10 +172,17 @@ def test_install_and_remove_feed(e2root):
     assert os.path.isfile(other)                  # cudze feedy nietkniete
 
 
-def test_apply_setting(e2root):
+def test_apply_setting(e2root, monkeypatch):
+    monkeypatch.setattr(feed, "FEED_PUBLISHED", True)
     os.makedirs(compat.path(feed.OPKG_DIR), exist_ok=True)
     assert feed.apply_setting(True) is True and feed.is_installed()
     assert feed.apply_setting(False) is True and not feed.is_installed()
+
+
+def test_apply_setting_unpublished_writes_nothing(e2root):
+    os.makedirs(compat.path(feed.OPKG_DIR), exist_ok=True)
+    assert feed.FEED_PUBLISHED is False                 # GitHub Pages bez feedu (404)
+    assert feed.apply_setting(True) is False and not os.path.exists(feed.conf_path())
 
 
 def test_install_without_opkg_dir(e2root):

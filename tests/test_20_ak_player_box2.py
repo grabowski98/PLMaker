@@ -377,6 +377,44 @@ def test_vod_eof_mid_film_offers_retry_and_keeps_position(ui, monkeypatch):
     assert not store.is_watched({"kind": "vod", "id": 2001})
 
 
+def test_vod_exit_before_resume_seek_keeps_position(ui, monkeypatch):
+    # Audyt player: EXIT / "Wroc do listy" zanim strumien da sie przewinac nie kasuje "Wznow od"
+    monkeypatch.setattr(pdata, "_active", [0])
+    film = {"kind": "vod", "id": 2001}
+    _start, films, det = _open_detail(ui)
+    _press(det, "green")
+    ui.nav.pos = 3600
+    ui.session.top().leavePlayerOnExit()
+    store = pdata.get_store()
+    assert store.get_resume(film) == 3600
+    _press(det, "cancel")
+    _press(films, "ok")
+    det = ui.session.top()
+    _press(det, "green")                                     # Wznow od 1:00:00
+    pl = ui.session.top()
+    ui.nav.length = 0                                        # IPTV jeszcze nie podal dlugosci
+    ui.nav.pos = 2
+    ui.session.run_timers(rounds=3)
+    assert ui.nav.seeks == []
+    pl.leavePlayerOnExit()
+    assert ui.session.top() is det
+    assert store.get_resume(film) == 3600
+    _press(det, "green")
+    pl = ui.session.top()
+    ui.nav.length = 0
+    ui.nav.pos = 3
+    pl.doEofInternal(True)                                   # przerwany start: proba od zapamietanej pozycji
+    assert ui.session.top().__class__.__name__ == "ChoiceBox"
+    ui.session.choose("Spróbuj ponownie (od 1:00:00)")
+    ui.nav.length = 6000
+    ui.session.run_timers(rounds=3)
+    assert ui.nav.seeks[-1] == 3600
+    ui.nav.pos = 3700
+    ui.session.run_timers(rounds=3)
+    pl.leavePlayerOnExit()
+    assert store.get_resume(film) == 3700
+
+
 def test_vod_eof_at_end_still_marks_watched(ui, monkeypatch):
     monkeypatch.setattr(pdata, "_active", [0])
     _start, _films, det = _open_detail(ui)

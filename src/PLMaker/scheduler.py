@@ -28,8 +28,32 @@ EPG_STATE_KEY = "epg_last_import"   # state.json: kiedy PLMaker ostatnio uruchom
 CLOCK_SANE_TS = 1577836800  # 2020-01-01: wczesniejszy czas = zegar dekodera jeszcze nieustawiony (przed NTP)
 
 
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def _parse_import_time(head: str) -> int:
+    """Poczatek last_import EPGImport -> znacznik czasu albo 0. Formaty: liczba, OpenPLi
+    "02.12.2026 - 11:43:12", asctime "Wed Dec  2 11:43:12 2026" (oe-alliance). asctime bez %a/%b
+    w strptime - OpenATV ustawia LC_TIME na jezyk GUI, a nazwy sa zawsze angielskie."""
+    head = (head or "").strip()
+    try:
+        return max(0, int(float(head)))
+    except ValueError:
+        pass
+    try:
+        return int(time.mktime(time.strptime(head, "%d.%m.%Y - %H:%M:%S")))
+    except ValueError:
+        pass
+    p = head.split()
+    if len(p) == 5 and p[1][:3].lower() in _MONTHS:
+        h, mi, s = (int(x) for x in p[3].split(":"))
+        ts = int(time.mktime((int(p[4]), _MONTHS.index(p[1][:3].lower()) + 1, int(p[2]), h, mi, s, 0, 0, -1)))
+        return ts if ts >= CLOCK_SANE_TS else 0
+    return 0
+
+
 def _epgimport_last_import() -> int:
-    """Czas ostatniego importu wg EPGImport (config.plugins.extra_epgimport.last_import = "ts[,...]")
+    """Czas ostatniego importu wg EPGImport (config.plugins.extra_epgimport.last_import = "data[, liczba]")
     albo 0. Bez Enigmy / innej wersji EPGImport - 0."""
     try:
         cfgmod = sys.modules.get("Components.config")
@@ -38,7 +62,7 @@ def _epgimport_last_import() -> int:
         sect = getattr(cfgmod.config.plugins, "extra_epgimport", None)
         el = getattr(sect, "last_import", None) if sect is not None else None
         text = str(getattr(el, "value", "") or "")
-        return int(float(text.split(",", 1)[0].strip() or 0))
+        return _parse_import_time(text.split(",", 1)[0])
     except Exception:  # noqa: BLE001 - cudzy config, dowolny format
         return 0
 
@@ -194,8 +218,10 @@ class AutoUpdateScheduler(object):
         self._running = False
         self._epg_timer = None      # drugi timer: program TV "codziennie o godzinie" (UX_SPEC S8)
         self._epg_next = 0
+        self._epg_postponed = False  # dzisiejszy import EPG odlozony (trwa aktualizacja) - reschedule go nie kasuje
         self._boot_timer = None     # 1.1.2: jednorazowy import EPG po starcie, gdy dane starsze niz 24 h
         self._boot_epg_at = 0
+        self._started_at = 0        # start w tym uruchomieniu Enigmy (import po nim = juz byl)
         self._watch_postponed = 0   # ile razy odlozono auto-aktualizacje, bo ktos oglada
         self._ran_slot = 0          # termin, dla ktorego ostatnio wystartowala auto-aktualizacja
 
@@ -230,6 +256,8 @@ class AutoUpdateScheduler(object):
     # --- API
     def start(self) -> None:
         self._started = True
+        if not self._started_at:
+            self._started_at = int(time.time())
         self.reschedule()
         self._arm_boot_epg()
 
@@ -237,6 +265,7 @@ class AutoUpdateScheduler(object):
         self._started = False
         self._next = 0
         self._epg_next = 0
+        self._epg_postponed = False
         self._boot_epg_at = 0
         for t in (self._timer, self._epg_timer, self._boot_timer):
             if t is not None:
@@ -263,7 +292,13 @@ class AutoUpdateScheduler(object):
 
     def _reschedule_epg(self, options: Options, now: int, after: int = 0) -> None:
         """after: licz termin dopiero po tej chwili (po wykonanym imporcie - nie drugi raz w oknie)."""
-        self._epg_next = compute_next_epg_run(max(now, after), options)
+        nxt = compute_next_epg_run(max(now, after), options)
+        if self._epg_postponed and not after and self._epg_next and nxt:
+            # odlozony dzisiejszy termin czeka na koniec aktualizacji - nie nadpisujemy go jutrem
+            self._arm_epg(max(1, self._epg_next - now))
+            return
+        self._epg_postponed = False
+        self._epg_next = nxt
         if not self._epg_next:
             if self._epg_timer is not None:
                 try:
@@ -278,9 +313,14 @@ class AutoUpdateScheduler(object):
         self._epg_next = int(time.time()) + RETRY_S
         logger.info("Pobranie programu TV przesuniete o %d s: %s", RETRY_S, reason)
         self._arm_epg(RETRY_S)
+        self._epg_postponed = True
 
     def _on_epg_timer(self) -> None:
-        if not self._started or compat.is_shutting_down():
+        if not self._started:
+            return
+        if compat.is_shutting_down():
+            if not compat.shutdown_final():
+                self._arm_epg(RETRY_S)               # pytanie o restart ('Nie'): termin _epg_next bez zmian
             return
         now = int(time.time())
         if not self._epg_next:
@@ -289,6 +329,7 @@ class AutoUpdateScheduler(object):
         if self._epg_next < CLOCK_SANE_TS <= now:
             # termin liczony przed ustawieniem zegara (start z 1970, potem NTP) - liczymy od nowa,
             # bez importu o przypadkowej godzinie
+            self._epg_postponed = False
             try:
                 self._reschedule_epg(self._options(), now)
             except Exception as e:  # noqa: BLE001
@@ -344,7 +385,11 @@ class AutoUpdateScheduler(object):
         self._boot_timer.startLongTimer(int(max(1, min(MAX_TIMER_S, delay))))
 
     def _on_boot_epg_timer(self) -> None:
-        if not self._started or not self._boot_epg_at or compat.is_shutting_down():
+        if not self._started or not self._boot_epg_at:
+            return
+        if compat.is_shutting_down():
+            if not compat.shutdown_final():
+                self._boot_timer.startLongTimer(RETRY_S)   # pytanie o restart ('Nie'): sprobujemy pozniej
             return
         now = int(time.time())
         if now < self._boot_epg_at - WINDOW_S:
@@ -361,8 +406,11 @@ class AutoUpdateScheduler(object):
             self._boot_epg_at = now + RETRY_S
             self._boot_timer.startLongTimer(RETRY_S)
             return
+        reason = "dane starsze niz 24 h"
         if not epg_import_due_after_boot(now, options, last_import):
-            return
+            if not self._epg_cache_empty(options, last_import):
+                return
+            reason = "pusty cache EPG (np. nowy obraz albo kopia bez epg.dat)"
         from . import worker
         if worker.get_worker().is_running() or self._running:
             logger.info("Program TV po starcie przesuniety o %d s: trwa aktualizacja", RETRY_S)
@@ -375,9 +423,31 @@ class AutoUpdateScheduler(object):
                 logger.info("Program TV po starcie: brak zaznaczonych zrodel PLMaker w EPGImport - pominieto")
             elif epg.trigger_import():
                 note_epg_import(now)
-                logger.info("Program TV po starcie: dane starsze niz 24 h - uruchomiono pobieranie")
+                logger.info("Program TV po starcie: %s - uruchomiono pobieranie", reason)
         except Exception as e:  # noqa: BLE001 - blad cudzego pluginu nie moze wywrocic GUI
             logger.warning("Program TV po starcie: blad uruchamiania importu: %s", log.mask(str(e)))
+
+    def _epg_cache_empty(self, options: Options, last_import: int) -> bool:
+        """Znacznik importu swiezy, ale cache EPG Enigmy pusty dla kanalow PLMaker (migracja obrazu, przywrocona
+        kopia state.json/settings bez epg.dat). Nie wiadomo (PC, brak API) = False - jak dotad."""
+        if not getattr(options, "epg_enabled", True) or epg_schedule(options) not in ("daily", "after_update"):
+            return False
+        if self._started_at >= CLOCK_SANE_TS and last_import >= self._started_at:
+            return False                    # import juz ruszyl w tym uruchomieniu (np. po aktualizacji)
+        from . import epg
+        try:
+            if epg.import_status()[0]:
+                return False
+            refs = epg.sample_mapped_refs()
+            if not refs:
+                return False
+            has = compat.epg_cache_has_events(refs)
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Program TV po starcie: stan cache EPG: %s", log.mask(str(e)))
+            return False
+        if has is False:
+            logger.info("Program TV po starcie: brak audycji w cache EPG dla %d sprawdzonych kanalow", len(refs))
+        return has is False
 
     def reschedule(self) -> None:
         if not self._started or compat.is_shutting_down():
@@ -447,7 +517,11 @@ class AutoUpdateScheduler(object):
         return ""
 
     def _on_timer(self) -> None:
-        if not self._started or compat.is_shutting_down():
+        if not self._started:
+            return
+        if compat.is_shutting_down():
+            if not compat.shutdown_final():
+                self._arm(RETRY_S)                   # pytanie o restart ('Nie'): termin _next bez zmian
             return
         now = int(time.time())
         if not self._next:

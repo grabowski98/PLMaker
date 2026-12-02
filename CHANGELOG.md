@@ -7,6 +7,124 @@ Sekcja danej wersji (od nagłówka `## [x.y.z]` do następnego) trafia automatyc
 na GitHubie, a wtyczka pokazuje ją na dekoderze w oknie „Aktualizacja wtyczki”. Dlatego wpisy są
 krótkie, po polsku i bez linków.
 
+## [2.1.7] - 2026-12-02
+
+### Poprawione
+
+- Nowa instalacja przez install.sh z linkiem nie jest już traktowana jak aktualizacja z 1.0 (bez układu
+  tematycznego, Ulubionych i wszystkich TVP3, o które nikt nie prosił).
+- Wybór „codziennie o godzinie” w odświeżaniu filmów i seriali nie wraca po restarcie do „co 12 h”.
+- Aktualizacja wtyczki i instalator nie dociągają pakietów „zalecanych” przez obraz (np. epgimport-rytec
+  ze starego feedu OpenATV 7.3) – ich błąd pobierania zgłaszał nieudaną aktualizację.
+- Gdy menedżer pakietów zgłosi błąd, a PLMaker jest już w nowej wersji, aktualizacja kończy się sukcesem.
+- Ręczne pobieranie programu TV (EPG) nie kończy się błędem „exec() arg 1 must be a string…” na OpenATV.
+- Okno pobierania programu TV ma przycisk „W tle” (niebieski) – import trwa dalej po zamknięciu okna.
+- Pasek w oknie programu TV pokazuje prawdziwy postęp (pobrane źródła), zamiast kręcić się w kółko.
+- Zmiana listy u tego samego dostawcy (np. nowe konto) od razu usuwa kategorie i bukiety starej listy,
+  zamiast trzymać je 30 dni jako „brak u dostawcy”.
+- Odznaczona kategoria „brak u dostawcy” znika z listy od razu po zapisie.
+- Gdy po aktualizacji kanałów import EPG jeszcze trwa, PLMaker uruchamia go ponownie po jego zakończeniu
+  – nowe kanały dostają program TV bez ręcznego klikania.
+- Stały PIN panelu WWW działa w obu wejściach (port 8780 i OpenWebif → PLMaker), także od razu po zmianie
+  w ustawieniach i po przeniesieniu ustawień na nowy obraz; spacje w PIN-ie nie zamieniają go na losowy.
+- Po zmianie serwera dostawcy kategorie i bukiety starego serwera znikają przy najbliższym pobraniu listy,
+  także gdy link zmieniono w trakcie aktualizacji; już pomieszana lista jest sprzątana jednorazowo.
+- Program TV dla nowo dodanych kanałów pobiera się od razu, także przy harmonogramie „codziennie”; po zmianie
+  obrazu lub przywróceniu kopii bez EPG import rusza kilka minut po starcie; nowe polecenie `plmaker epg`.
+- Aktualizacja kanałów oraz filmów i seriali nie zamraża obrazu przy dużych listach (kółko w rogu, pusty
+  pasek) – lista wczytuje się kawałkami, okno od razu pokazuje tekst i licznik wczytanych pozycji.
+- Instalator: opcja `--no-reboot` (też `PLMAKER_NO_REBOOT=1`); bez terminala nie przerywa się na pierwszym
+  pytaniu i nie restartuje dekodera; przed restartem ostrzega, że Zgemma H11S potrafi zawisnąć na czarnym
+  ekranie (ponad 2 minuty – odłączyć zasilanie na 10 s), to samo w oknie aktualizacji wtyczki.
+- Pokrycie programem TV nie liczy kanałów bez programu z założenia (24/7, VOD, Vevo/Dance TV, wydarzenia)
+  jako braków – są podane osobno; źródło zapasowe z 0 nowych kanałów nie wygląda już na awarię.
+- Aktualizacja wtyczki na obrazach bez `Components.Console` nie zabija menedżera pakietów w trakcie instalacji;
+  przegląd zgodności z openATV 7.3–8.0.1 i Pythonem 3.14 (testy pilnujące).
+- „Usuń wszystkie bukiety” nie zamraża obrazu przy setkach bukietów i nie może się przepleść z trwającą
+  aktualizacją kanałów (wtedy komunikat „Trwa aktualizacja”).
+- „Aktualizuj kanały” nie czyta przy każdym naciśnięciu wszystkich bukietów, gdy PLMaker ma już swoje bukiety.
+- Kreator, krok 1: OK lub TEXT na linku, loginie i haśle otwiera klawiaturę z prawdziwą wartością – zatwierdzenie
+  nie zapisuje już zamaskowanego linku ani „***” jako hasła.
+- Kreator, krok 1: „Przerwać konfigurację? Link zostanie zapamiętany” naprawdę zapisuje podany link (wcześniej
+  przepadał razem z usuniętym plikiem z linkiem); bez poprawnego linku pytanie nie obiecuje zapisu.
+- „Porządki: inne bukiety IPTV” nie zamrażają obrazu przy wczytywaniu listy i nie mogą się przepleść z trwającą
+  aktualizacją kanałów (wtedy komunikat „Trwa aktualizacja”).
+- „Aktualizacja wtyczki → Z pliku…” szuka pakietów w tle – uśpiony dysk nie zamraża obrazu, a „Wstecz” zamyka okno.
+- „Źródła programu TV”: MENU otwiera menu z „Przesuń”, zamiast odwracać wszystkie kratki bez pytania.
+- „Źródła programu TV”: „Zaznacz wszystkie” i „Odwróć zaznaczenie” pytają osobno o licencję epg.ovh i o login
+  i hasło w adresie programu od dostawcy – źródło włącza się dopiero po „Tak”.
+- „Ulubione → Wybór kanałów” przy kilkunastu tysiącach kanałów nie zamraża obrazu przy OK i strzałkach (także po
+  wyszukiwaniu).
+- Przy przesuwaniu znacznik „↕” zostaje na przesuwanym wierszu, a nie na sąsiednim.
+- Player: szukanie i rozgrzewka po otwarciu nie zamrażają obrazu na sekundy przy wczytywaniu zapamiętanego
+  katalogu filmów i seriali z dysku – katalog wczytuje się kawałkami.
+- Player: EXIT na pytaniu „Wznów od…” przy następnym odcinku zamyka odtwarzacz zamiast zostawić czarny ekran
+  i nie kasuje zapamiętanej pozycji tego odcinka (ani nie oznacza go jako obejrzany).
+- Player: wyjście z filmu zanim zadziała „Wznów od…” (albo przerwany start, „Spróbuj ponownie”, włączenie napisów)
+  nie kasuje zapamiętanej pozycji i film nie znika z „Kontynuuj oglądanie”.
+- Pobieranie dwóch wersji tego samego filmu lub odcinka (np. 4K i FHD) nie skleja ich w jeden uszkodzony plik
+  i nie nadpisuje gotowego – druga wersja zapisuje się jako „… (2).mkv”.
+- Po zmianie dostawcy na takiego z mniejszą listą automatyczna, zdalna i pierwsza aktualizacja nie kończą się
+  już błędem „obcięta odpowiedź” – liczba kanałów starego dostawcy nie blokuje bukietów nowego.
+- Lista M3U (bez panelu Xtream) z wyłączonymi bukietami filmów: brak popupu „odświeżanie filmów i seriali
+  nieudane” co godzinę – nie ma czego odświeżać, więc odświeżanie w tle się nie uruchamia.
+- Import programu TV po starcie dekodera uwzględnia import zrobiony z menu lub harmonogramu EPGImport
+  (data zapisana tekstem) – bez zbędnego, kilkuminutowego importu.
+- `plmaker startup` nie pokazuje fałszywego „Kanał po wybudzeniu: bez nazwy”; czyszczenie kanału startowego
+  wyłącza opcję „także po wybudzeniu” tak jak Enigma.
+- Test prędkości serwera mierzy tylko filmy z „Kontynuuj oglądanie” – kanał na żywo pokazywał bitrate kanału
+  (np. „za wolny nawet na SD” i radę o VPN przy szybkim łączu), a playlista m3u8 dawała przypadkową liczbę.
+- Test prędkości przy kanale granym przez przekaźnik nie dostaje odmowy na koncie z 1 połączeniem – przekaźnik
+  od razu zwalnia połączenie do dostawcy (przy nagrywaniu przez przekaźnik test czeka na jego koniec).
+- Test strumieni w tle nie rusza w trakcie nagrywania IPTV (timer Enigmy, nagrywanie PLMaker, przekaźnik) na koncie
+  z 1 połączeniem – nie urywa nagrania i nie oznacza wersji kanałów jako niedziałających.
+- Jednorazowe sprzątanie listy po aktualizacji nie kasuje zaznaczonych kategorii PPV/wydarzeń, które dostawca
+  chwilowo ukrył – czekają jako „brak u dostawcy” i wracają zaznaczone.
+- Nowy link do tego samego panelu (inna domena albo jawny port :80/:443) nie kasuje wyboru kategorii, własnych
+  nazw bukietów ani kolejności – wybór od nowa tylko przy innym dostawcy.
+- Kanał z „EPG i logo z innego kanału” nie jest już liczony jako „brak – nie znaleziono programu” (INFO kanału,
+  pokrycie w Ustawieniach, podgląd aktualizacji) – INFO pokazuje „Program TV (EPG): z kanału dawcy”.
+- INFO kanału przy ponad 200 kanałach bez programu nie pokazuje „automatycznie” dla kanałów 24/7, VOD i bez
+  dopasowania spoza pierwszych 200 – pełna lista nazw w pokryciu.
+- Panel WWW: „Nowy token API” pokazuje token także w OpenWebif → Dodatki → PLMaker (wcześniej „***”).
+- Panel WWW: zmiana „Pokaż w menu OpenWebif” albo PIN-u nie wyłącza osobnego portu 8780 („port może być zajęty”),
+  a wyłączenie „Osobny port panelu” razem ze zmianą PIN-u naprawdę go zamyka.
+- Blokada rodzicielska Enigmy obejmuje od razu kanały dodane przy aktualizacji do zablokowanego bukietu
+  (wcześniej grały bez PIN-u do restartu).
+- „Aktualizacje przez menedżer pakietów” ukryte, dopóki feed nie istnieje – dodawał źródło 404 i błąd
+  „opkg update”; plik zapisany przez wcześniejsze wersje jest usuwany przy starcie.
+- Przekaźnik, konto z 1 połączeniem: „Tak” przy włączaniu filmu, odcinka lub archiwum w trakcie nagrywania naprawdę
+  przerywa nagranie – film nie walczy już z nagraniem o jedyne połączenie.
+- Strażnik nie czeka 5 minut na „wolne połączenie”, które trzyma przekaźnik nagrywający ten sam kanał – wznawia
+  od razu.
+- Nagranie zaczęte chwilę po przełączeniu z kanału IPTV na DVB lub radio idzie przez przekaźnik, a nie drugim
+  połączeniem (późniejsze włączenie kanału nie zrywało już obrazu i nagrania co kilkanaście sekund).
+- Nagranie nie wyłącza kanału, na który właśnie przełączono po „Tak” (rzadki wyścig przy ponownym łączeniu).
+- Nagranie timerem Enigmy po restarcie Enigmy nie zostaje na zawsze „Przerwane” – kończy się jako „Nagrane”.
+- Instalator (także `--dry-run`) nie psuje już `/dev/null` na dekoderze przy sprawdzaniu połączenia z GitHubem.
+- Nieudana instalacja (np. brak miejsca we flashu, zajęty menedżer pakietów) nie jest już zgłaszana jako
+  „Zainstalowano”.
+- Player: pierwsze wyszukiwanie po otwarciu nie czeka już minutę na przeliczenie całego katalogu filmów i seriali –
+  indeks wyszukiwania liczy się raz po „Aktualizuj filmy i seriale” i jest zapamiętany na dysku.
+- Player: szybkie przewijanie listy filmów nie ustawia w kolejce opisów mijanych tytułów – opis bieżącego tytułu
+  i następna lista nie czekają już kilkunastu sekund.
+- Ustawienia → Nazwy kanałów: zmiana strzałkami nie zamraża obrazu po każdym kroku (lista kanałów czytana raz).
+- Wybór bukietów, miast TVP3, kanałów zagranicznych i ulubionych zapisany w trakcie aktualizacji w tle nie znika
+  po jej końcu (wejdzie przy następnej – aktualizacja to podpowiada), a ekran list otwarty w trakcie nie cofa
+  zmian zapisanych w międzyczasie przez aktualizację albo inny ekran.
+- Codzienne pobieranie programu TV odłożone przez trwającą aktualizację kanałów rusza po jej końcu, zamiast
+  przepadać do następnego dnia (także po zapisie ustawień w tym czasie).
+- Żółty „Pobierz program teraz” i `plmaker epg` w trakcie importu tylko pokazują postęp – nie zlecają drugiego,
+  pełnego importu tych samych źródeł po jego końcu.
+- Login i hasło zapisane w ścieżce linku (http://host:port/LOGIN/HASŁO, /playlist/LOGIN/HASŁO/m3u_plus) nie są
+  już widoczne w /tmp/plmaker.log, w oknie informacji, w ustawieniach ani w panelu WWW.
+- Restart i głębokie czuwanie w trakcie pobierania filmu w Playerze nie wiszą już z czarnym ekranem do końca
+  pobierania – pobieranie jest przerywane, a plik .part zostaje do wznowienia.
+- Odpowiedź „Nie” na pytanie „Nagrywanie w toku – zrestartować?” nie wyłącza już po cichu zleceń `plmaker`,
+  auto-aktualizacji, programu TV, nagrań PLMakera ani strażnika strumienia aż do następnego restartu.
+- Na skórce 4K (UHD 3840×2160) ekrany PLMakera i Playera zajmują cały ekran w pełnej wielkości, zamiast lewej
+  górnej ćwiartki.
+
 ## [2.1.6] - 2026-12-01
 
 ### Poprawione
@@ -219,6 +337,7 @@ Zmiany 1.1.2 weszły do wydania 2.0.0 (osobno nie były wydane).
 - Pierwsza wersja: polskie bukiety z jednej listy IPTV, VOD i seriale w bukietach, EPG przez
   EPGImport, picony, auto-aktualizacja, kopie zapasowe.
 
+[2.1.7]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.7
 [2.1.6]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.6
 [2.1.5]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.5
 [2.1.4]: https://github.com/grabowski98/PLMaker/releases/tag/v2.1.4

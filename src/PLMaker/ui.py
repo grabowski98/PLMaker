@@ -419,12 +419,24 @@ _ABOUT_FHD = _screen("PLMakerAbout", PRODUCT + " – informacje i log", 1700, 95
 _HD = 2.0 / 3.0
 
 
+_UHD_SKINS = {}  # (id skina FHD, skala) -> XML przeskalowany dla skorki UHD
+
+
+def _skin_for(fhd: str, hd: str) -> str:
+    """Skin dla biezacej skorki: HD (<1920), FHD bez zmian, UHD (3840) = FHD przeskalowany x2."""
+    f = skin_fhd.factor()
+    if f < 1.0:
+        return hd
+    if f == 1.0:
+        return fhd
+    key = (id(fhd), round(f, 3))
+    if key not in _UHD_SKINS:
+        _UHD_SKINS[key] = _scale_skin(fhd, f)
+    return _UHD_SKINS[key]
+
+
 def _pick_skin(cls) -> str:
-    try:
-        width = int(compat.desktop_width())
-    except Exception:
-        width = 1920
-    return cls.SKIN_FHD if width >= 1920 else cls.SKIN_HD
+    return _skin_for(cls.SKIN_FHD, cls.SKIN_HD)
 
 
 # ---------------------------------------------------------------------------
@@ -451,6 +463,8 @@ def channels_word(n: int) -> str:
 def bouquets_word(n: int) -> str:
     return count_word(n, "bukiet", "bukiety", "bukietów")
 
+
+PROGRESS_START_TEXT = "Uruchamianie – proszę czekać..."
 
 STAGE_NAMES = {
     "detect": "Rozpoznawanie źródła",
@@ -795,6 +809,9 @@ def format_preview_details(details) -> str:
                 lines.append("  - ... i %d kolejnych" % (count - len(names)))
         else:
             lines.append("Wszystkie kanały TV mają przypisane EPG.")
+        expected = int(details.get("no_epg_expected") or 0)
+        if expected:
+            lines.append("Bez programu z założenia (24/7, VOD, wydarzenia): %d" % expected)
     return log.mask("\n".join(lines).rstrip())
 
 
@@ -973,8 +990,14 @@ def coverage_of(state: dict) -> Optional[dict]:
         return None
     if total <= 0:
         return None
-    return {"matched": matched, "total": total, "pct": int(round(matched * 100.0 / total)),
-            "missing": [str(x) for x in (cov.get("missing") or [])][:200],
+    # kanaly bez programu z zalozenia (24/7, VOD, wydarzenia) nie obnizaja procentu
+    expected = max(0, min(_int_or0(cov.get("expected")), total - matched))
+    checked = total - expected
+    pct = int(round(matched * 100.0 / checked)) if checked > 0 else 100
+    extra = ", %d bez programu z założenia" % expected if expected else ""
+    return {"matched": matched, "total": total, "pct": pct, "checked": checked, "expected": expected,
+            "extra": extra, "missing": [str(x) for x in (cov.get("missing") or [])][:200],
+            "expected_names": [str(x) for x in (cov.get("expected_names") or [])][:200],
             "by_source": cov.get("by_source") if isinstance(cov.get("by_source"), dict) else {}}
 
 
@@ -2355,6 +2378,18 @@ def bouquets_preview_text(items, scope) -> str:
     return "\n".join(out)
 
 
+def _delete_bouquets_noreload(fn, files, tag):
+    """W watku tla (run_exclusive): bouquet.delete_bouquets bez reloadBouquets() - przeladowanie robi on_done
+    w watku GUI. Starsza/zastepcza funkcja bez parametru reload dostaje wywolanie jak dotad."""
+    try:
+        import inspect
+        params = inspect.signature(fn).parameters.values()
+        has_reload = any(p.name == "reload" or p.kind == p.VAR_KEYWORD for p in params)
+    except (TypeError, ValueError):
+        has_reload = False
+    return fn(files, tag, reload=False) if has_reload else fn(files, tag)
+
+
 def delete_all_flow(owner, on_done=None, ask_picons=True, scope=None):
     """§13a: zakres → (ostrzezenie DVB x2) → podglad → Tak/Nie → bouquet.delete_bouquets → gdzie kopia.
 
@@ -2388,12 +2423,25 @@ def delete_all_flow(owner, on_done=None, ask_picons=True, scope=None):
             show(SCOPE_IPTV)
 
     def show(sc):
+        # odczyt wszystkich bukietow (setki plikow, dziesiatki tys. linii) w watku tla - nie zamraza obrazu
+        set_status(owner, "Wczytywanie listy bukietów…")
         try:
-            items = list_bouquets_for(sc) or []
+            compat.run_in_thread(list_bouquets_for, sc, on_done=lambda items: listed(sc, items),
+                                 on_error=list_failed)
         except Exception as exc:  # noqa: BLE001
-            _log.exception("Lista bukietow")
-            owner._message("Nie można odczytać listy bukietów:\n%s" % _err_text(exc), "error",
-                           callback=lambda: finish("failed"))
+            list_failed(exc)
+
+    def list_failed(exc):
+        set_status(owner, "")
+        _log.warning("Lista bukietow: %s", _err_text(exc))
+        owner._message("Nie można odczytać listy bukietów:\n%s" % _err_text(exc), "error",
+                       callback=lambda: finish("failed"))
+
+    def listed(sc, items):
+        set_status(owner, "")
+        items = list(items or [])
+        if getattr(owner, "_closedFlag", False):     # ekran zamkniety w trakcie odczytu
+            finish("cancelled")
             return
         if not items:
             owner._message(DELETE_NOTHING, "info", callback=lambda: finish("nothing"))
@@ -2412,13 +2460,31 @@ def delete_all_flow(owner, on_done=None, ask_picons=True, scope=None):
     def go(items):
         files = [str(_bq(b, "file", "") or "") for b in items]
         files = [f for f in files if f]
-        try:
-            backup = bq.delete_bouquets(files, DELETE_BACKUP_TAG)
+        set_status(owner, "Usuwanie bukietów…")
+        try:   # pod blokada workera (jak _removeGo) - nie moze sie przeplatac z (auto-)aktualizacja
+            _get_worker().run_exclusive(_delete_bouquets_noreload, bq.delete_bouquets, files, DELETE_BACKUP_TAG,
+                                        on_done=lambda backup: deleted(files, backup), on_error=failed)
+        except BusyError:
+            set_status(owner, "")
+            owner._message("Trwa aktualizacja - poczekaj na jej zakończenie.", "info",
+                           callback=lambda: finish("cancelled"))
         except Exception as exc:  # noqa: BLE001
-            _log.exception("Usuwanie wszystkich bukietow")
-            owner._message("Usuwanie nie powiodło się:\n%s" % _err_text(exc), "error",
-                           callback=lambda: finish("failed"))
-            return
+            failed(exc)
+
+    def failed(exc):
+        set_status(owner, "")
+        _log.warning("Usuwanie wszystkich bukietow: %s", _err_text(exc))
+        owner._message("Usuwanie nie powiodło się:\n%s" % _err_text(exc), "error",
+                       callback=lambda: finish("failed"))
+
+    def deleted(files, backup):
+        set_status(owner, "")
+        try:   # reloadBouquets tylko w watku GUI - tu (on_done), nie w watku tla
+            reload_fn = getattr(bq, "reload_enigma", None)
+            if callable(reload_fn):
+                reload_fn()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("Przeladowanie po usunieciu nie powiodlo sie: %s", _err_text(exc))
         text = "Usunięte bukiety: %d." % len(files)
         if backup:
             text += "\nKopia zapasowa: %s\nPrzywrócisz je w „Kopie zapasowe”." % backup
@@ -2456,23 +2522,30 @@ def _picons_remover():
 
 
 def first_run_pending() -> bool:
-    """§14.2: pytamy raz - gdy flaga nieustawiona, PLMaker nie ma jeszcze bukietow, a sa inne bukiety."""
+    """§14.2: pytamy raz - gdy flaga nieustawiona, PLMaker nie ma jeszcze bukietow, a sa inne bukiety.
+    Czyta tylko indeksy bouquets.tv/.radio (linie FROM BOUQUET), nie same bukiety - wolane w watku GUI przy
+    kazdym „Aktualizuj kanały”. Skutek uboczny: gdy PLMaker ma juz bukiety, zapisuje flage (pytanie nieaktualne
+    - np. po aktualizacji ze starszej wersji), wiec kolejne wywolania nie czytaja nawet indeksow."""
     try:
         if (settings.load_state() or {}).get(FIRST_RUN_KEY):
             return False
     except Exception:  # noqa: BLE001
         return False
-    fn = getattr(_bouquet_mod(), "list_all_bouquets", None)
-    if not callable(fn):
-        return False
+    bq = _bouquet_mod()
     try:
-        items = list(fn(include_dvb=True) or [])
+        names = []
+        for index in bq.INDEX_NAMES:
+            for line in bq._read(bq._etc(index)).splitlines():
+                m = bq._FROM_BOUQUET_RE.search(line)
+                if m and bq._safe_name(m.group(1).strip()):
+                    names.append(m.group(1).strip())
     except Exception as exc:  # noqa: BLE001
         _log.warning("Lista bukietow (pierwsze uruchomienie): %s", _err_text(exc))
         return False
-    if any(_bq(b, "is_plmaker", False) for b in items):
+    if any(n.startswith(bq.OUR_PREFIX) for n in names):
+        mark_first_run_asked()
         return False
-    return bool(items)
+    return bool(names)
 
 
 def mark_first_run_asked() -> None:
@@ -2647,18 +2720,27 @@ def foreign_cleanup_flow(owner, on_done=None):
     if _worker_running():
         owner._message("Trwa aktualizacja - poczekaj na jej zakończenie.", "info", callback=lambda: finish("cancelled"))
         return
-    try:
-        items = foreign_bouquets() or []
-    except Exception as exc:  # noqa: BLE001
-        _log.exception("Lista cudzych bukietow")
+
+    def list_failed(exc):
+        set_status(owner, "")
+        _log.warning("Lista cudzych bukietow: %s", _err_text(exc))
         owner._message("Nie można odczytać listy bukietów:\n%s" % _err_text(exc), "error",
                        callback=lambda: finish("failed"))
-        return
-    if not items:
-        owner._message(FOREIGN_NOTHING, "info", callback=lambda: finish("nothing"))
-        return
 
-    def picked(result=None, *rest):
+    def listed(found):
+        set_status(owner, "")
+        if getattr(owner, "_closedFlag", False):     # ekran zamkniety w trakcie odczytu
+            finish("cancelled")
+            return
+        items = list(found or [])
+        if not items:
+            owner._message(FOREIGN_NOTHING, "info", callback=lambda: finish("nothing"))
+            return
+        uisafe.open_screen(owner.session, lambda result=None, *rest: picked(items, result), foreign_checklist_class(),
+                           "live", FOREIGN_TITLE, foreign_rows(items), FOREIGN_HELP, None, False, False,
+                           ask_update=False)
+
+    def picked(items, result=None):
         ids = set(result.selected_ids()) if result is not None and hasattr(result, "selected_ids") else set()
         chosen = [b for b in items if str(_bq(b, "file", "")) in ids]
         if not chosen:
@@ -2677,21 +2759,42 @@ def foreign_cleanup_flow(owner, on_done=None):
 
     def go(chosen):
         files = [str(_bq(b, "file", "")) for b in chosen]
-        try:
-            backup = bq.delete_bouquets(files, FOREIGN_BACKUP_TAG)
+        set_status(owner, "Usuwanie bukietów…")
+        try:   # pod blokada workera (jak delete_all_flow) - nie moze sie przeplatac z (auto-)aktualizacja
+            _get_worker().run_exclusive(_delete_bouquets_noreload, bq.delete_bouquets, files, FOREIGN_BACKUP_TAG,
+                                        on_done=lambda backup: deleted(files, backup), on_error=failed)
+        except BusyError:
+            set_status(owner, "")
+            owner._message("Trwa aktualizacja - poczekaj na jej zakończenie.", "info",
+                           callback=lambda: finish("cancelled"))
         except Exception as exc:  # noqa: BLE001
-            _log.exception("Porzadki w cudzych bukietach")
-            owner._message("Usuwanie nie powiodło się:\n%s" % _err_text(exc), "error",
-                           callback=lambda: finish("failed"))
-            return
+            failed(exc)
+
+    def failed(exc):
+        set_status(owner, "")
+        _log.warning("Porzadki w cudzych bukietach: %s", _err_text(exc))
+        owner._message("Usuwanie nie powiodło się:\n%s" % _err_text(exc), "error",
+                       callback=lambda: finish("failed"))
+
+    def deleted(files, backup):
+        set_status(owner, "")
+        try:   # reloadBouquets tylko w watku GUI - tu (on_done), nie w watku tla
+            reload_fn = getattr(bq, "reload_enigma", None)
+            if callable(reload_fn):
+                reload_fn()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("Przeladowanie po porzadkach nie powiodlo sie: %s", _err_text(exc))
         text = "Usunięte bukiety innych wtyczek: %d." % len(files)
         if backup:
             text += "\nKopia zapasowa: %s\nPrzywrócisz je w „Kopie zapasowe”." % backup
         owner._message(text, "info", callback=lambda: finish("deleted"))
 
-    uisafe.open_screen(owner.session, picked, foreign_checklist_class(), "live", FOREIGN_TITLE, foreign_rows(items),
-                                   FOREIGN_HELP, None, False, False,
-                                   ask_update=False)
+    # odczyt wszystkich bukietow (setki plikow, dziesiatki tys. linii) w watku tla - nie zamraza obrazu
+    set_status(owner, "Wczytywanie listy bukietów…")
+    try:
+        compat.run_in_thread(foreign_bouquets, on_done=listed, on_error=list_failed)
+    except Exception as exc:  # noqa: BLE001
+        list_failed(exc)
 
 
 # ---------------------------------------------------------------------------
@@ -2901,18 +3004,14 @@ class PLMakerSetupPage(SafeScreen, ConfigListScreen, Screen, _Base):
         self.page = page_id if page_id in PAGE_IDS else "S4"
         self.ctx = ctx or SetupContext()
         top = self.page in ("S11",) + BANNER_PAGES
-        try:
-            wide = int(compat.desktop_width()) >= 1920
-        except Exception:  # noqa: BLE001
-            wide = True
         if self.page in BANNER_PAGES:      # staly napis ostrzegawczy - kolor #ffb000
-            self.skin = self.SKIN_TOP_FHD if wide else self.SKIN_TOP_HD
+            self.skin = _skin_for(self.SKIN_TOP_FHD, self.SKIN_TOP_HD)
             skin_name = "PLMakerSettingsBanner"
         elif top:                          # S11: przyklad nazw zwyklym kolorem
-            self.skin = self.SKIN_PLAIN_FHD if wide else self.SKIN_PLAIN_HD
+            self.skin = _skin_for(self.SKIN_PLAIN_FHD, self.SKIN_PLAIN_HD)
             skin_name = "PLMakerSettingsTopPlain"
         else:
-            self.skin = self.SKIN_FHD if wide else self.SKIN_HD
+            self.skin = _skin_for(self.SKIN_FHD, self.SKIN_HD)
             skin_name = "PLMakerSettings"
         Screen.__init__(self, session)
         self.skinName = skin_name
@@ -3408,8 +3507,10 @@ class PLMakerSetupPage(SafeScreen, ConfigListScreen, Screen, _Base):
             self._message("Pokrycie programem TV pojawi się po pierwszej aktualizacji.", "info")
             return
         missing = missing_epg_channels(state, load_index())
+        note = ("\nBez programu z założenia (24/7, VOD, wydarzenia): %d – nie liczone." % cov["expected"]
+                if cov.get("expected") else "")
         if not missing:
-            self._message("Wszystkie kanały mają program TV.", "info")
+            self._message("Wszystkie kanały mają program TV." + note, "info")
             return
 
         def picked(value):
@@ -3418,7 +3519,7 @@ class PLMakerSetupPage(SafeScreen, ConfigListScreen, Screen, _Base):
                                     lambda *a: self._refreshSummaries())
 
         self._choose("Kanały bez programu (%d)" % len(missing), [(n, (n, k)) for n, k in missing[:200]], picked,
-                     text="OK na kanale – przypisz program TV ręcznie.")
+                     text="OK na kanale – przypisz program TV ręcznie." + note)
 
     def keyYellow(self):
         if self._busy:
@@ -3476,7 +3577,8 @@ class PLMakerSetupPage(SafeScreen, ConfigListScreen, Screen, _Base):
     def _epgNow(self):
         try:   # EPGImport startuje w watku GUI (timery Enigmy)
             from . import epg
-            epg.trigger_import()
+            if not epg.import_status()[0]:   # trwajacy import: samo okno postepu, bez drugiego importu
+                epg.trigger_import(retry_if_running=False)
         except Exception as exc:  # noqa: BLE001
             self._message("Nie udało się uruchomić pobierania programu TV:\n%s" % _err_text(exc), "error")
             return
@@ -3577,9 +3679,21 @@ class PLMakerSetupPage(SafeScreen, ConfigListScreen, Screen, _Base):
         if "top" not in self:
             return
         try:
-            self["top"].setText(name_example_text(self._name_options(), load_index(), self._sample))
+            index, samples, raws = self._nameData()
+            self["top"].setText(name_example_text(self._name_options(), index, self._sample,
+                                                  samples=samples, raws=raws))
         except Exception as exc:  # noqa: BLE001
             self["top"].setText("Przykład niedostępny: %s" % _err_text(exc))
+
+    def _nameData(self):
+        """(indeks, probki, nazwy do licznika) dla S11 - wczytane raz na ekran: json.loads calego
+        channels_index.json i selection.json przy kazdym kroku strzalka zamrazaly obraz na dekoderze."""
+        data = getattr(self, "_nameCache", None)
+        if data is None:
+            index = load_index()
+            raws = [c.get("raw") for c in index_channels(index)[:1500] if c.get("raw")]
+            data = self._nameCache = (index, name_samples(index), raws)
+        return data
 
     # ------------------------------------------------------------------ zapis / wyjscie
     def _changed(self) -> bool:
@@ -3673,7 +3787,8 @@ class PLMakerSetupPage(SafeScreen, ConfigListScreen, Screen, _Base):
                                          for k in _NAME_KEYS if k in self._els):
             cont(True)
             return
-        if names_too_short(self._name_options(), load_index()):
+        index, _samples, raws = self._nameData()
+        if names_too_short(self._name_options(), index, raws=raws):
             self._ask(_st("NAMES_TOO_SHORT_QUESTION", "Część nazw będzie pusta lub jednoliterowa. Zapisać mimo "
                                                       "to?"), cont, default=False)
             return
@@ -3703,12 +3818,13 @@ class PLMakerSetupPage(SafeScreen, ConfigListScreen, Screen, _Base):
                 to_save.append(self._sect.layout_asked)
             commit_elements(to_save)
             if any(kind == "sel" for _k, kind, _t, _c in self._rows):
-                sel = self._selection()
+                sel = load_selection()       # swiezy odczyt: S2/S12 i aktualizacja w tle mogly zmienic plik
                 fav = sel.favourites
                 fav.on = bool(self._get("fav_on"))
                 fav.name = (self._get("fav_name") or "").strip() or "Ulubione"
                 fav.position = self._get("fav_position") or "top"
                 save_selection(sel)
+                self._sel = sel
         except Exception as exc:  # noqa: BLE001
             self._message("Nie udało się zapisać ustawień:\n%s" % _err_text(exc), "error")
             return
@@ -3852,14 +3968,19 @@ def _example(raw: str, opts) -> str:
         return raw
 
 
-def names_too_short(opts, index: Optional[dict], limit: int = 1500) -> bool:
-    raws = [c.get("raw") for c in index_channels(index)[:limit] if c.get("raw")] or [FALLBACK_SAMPLE]
+def names_too_short(opts, index: Optional[dict], limit: int = 1500, raws=None) -> bool:
+    if raws is None:
+        raws = [c.get("raw") for c in index_channels(index)[:limit] if c.get("raw")]
+    raws = raws or [FALLBACK_SAMPLE]
     return any(len(_example(r, opts).strip()) < 2 for r in raws)
 
 
-def name_example_text(opts, index: Optional[dict], sample: int = 0, limit: int = 1500) -> str:
-    """Tekst nad lista S11: 3 przyklady 'surowa → wynik' i licznik zmienionych nazw."""
-    samples = name_samples(index)
+def name_example_text(opts, index: Optional[dict], sample: int = 0, limit: int = 1500,
+                      samples=None, raws=None) -> str:
+    """Tekst nad lista S11: 3 przyklady 'surowa → wynik' i licznik zmienionych nazw (samples/raws: gotowe
+    z ekranu, bez ponownego czytania indeksu i wyboru)."""
+    if samples is None:
+        samples = name_samples(index)
     n = len(samples)
     start = (sample * 3) % n if n > 3 else 0
     shown = [samples[(start + i) % n] for i in range(min(3, n))]
@@ -3868,7 +3989,8 @@ def name_example_text(opts, index: Optional[dict], sample: int = 0, limit: int =
         res = _example(raw, opts)
         warn = " – za dużo ucięte!" if len(res.strip()) < 2 else ""
         lines.append("%s  →  %s%s" % (raw, res, warn))
-    raws = [c.get("raw") for c in index_channels(index)[:limit] if c.get("raw")]
+    if raws is None:
+        raws = [c.get("raw") for c in index_channels(index)[:limit] if c.get("raw")]
     if raws:
         changed = sum(1 for r in raws if _example(r, opts) != r)
         lines.append("Zmieni się %d z %d nazw." % (changed, len(raws)))
@@ -3990,7 +4112,7 @@ class PLMakerGroupPage(SafeScreen, Screen, _Base):
             pass
         if self._multi:
             try:
-                s = 1.0 if skin_fhd.is_fhd() else _HD
+                s = skin_fhd.factor()
                 if _gFont is not None:
                     lst.l.setFont(0, _gFont("Regular", int(round(30 * s))))
                     lst.l.setFont(1, _gFont("Regular", int(round(30 * s))))   # te same metryki co etykieta
@@ -4002,7 +4124,7 @@ class PLMakerGroupPage(SafeScreen, Screen, _Base):
     def _render(self):
         self._model = self.row_model()
         if self._multi:
-            s = 1.0 if skin_fhd.is_fhd() else _HD
+            s = skin_fhd.factor()
             entries = [group_entry(i, lbl, val, scale=s) for i, (_k, lbl, val, _t) in enumerate(self._model)]
         else:
             entries = [("%s   %s   %s" % (lbl, val, SUBMENU_MARK), k) for k, lbl, val, _t in self._model]
@@ -4101,6 +4223,7 @@ class PLMakerEpgProgress(SafeScreen, Screen, _Base):
         self._ticks = 0
         self._seen_running = False
         self._finished = False
+        self._total = 0           # najwieksza widziana liczba zrodel (kolejka + biezace)
         self["stage"] = Label("Pobieranie programu TV (EPG)")
         self["progress"] = ProgressBar()
         self["counter"] = Label("")
@@ -4108,11 +4231,39 @@ class PLMakerEpgProgress(SafeScreen, Screen, _Base):
         self["key_red"] = StaticText("Zamknij")
         self["key_green"] = StaticText("")
         self["key_yellow"] = StaticText("")
-        self["key_blue"] = StaticText("")
-        self["actions"] = action_map({"cancel": self.close, "red": self.close, "ok": self.close}, prio=-1)
+        self["key_blue"] = StaticText("W tle")
+        self["actions"] = action_map({"cancel": self.close, "red": self.close, "ok": self.close,
+                                      "blue": self.keyBackground}, prio=-1)
         self.setTitle("Program TV")
         self._timer = self._newTimer(self._poll)
-        self.onLayoutFinish.append(lambda: self._timer.start(self.POLL_MS, False))
+        # OpenATV Screen.applySkin robi exec() na wszystkim w onLayoutFinish, co nie jest metoda ekranu
+        # (lambda -> TypeError 'exec() arg 1 must be a string...') - tylko metody powiazane
+        self.onLayoutFinish.append(self._startPolling)
+
+    def _startPolling(self):
+        self._timer.start(self.POLL_MS, False)
+
+    def keyBackground(self):
+        """Import i tak trwa w EPGImport - okno tylko znika; koniec zglasza powiadomienie EPGImport."""
+        if not self._finished:
+            try:
+                compat.add_popup("Program TV pobiera się w tle.", "info", 5)
+            except Exception:  # noqa: BLE001
+                pass
+        self.close()
+
+    def _setSourceProgress(self, left):
+        """Pasek = ukonczone zrodla / wszystkie (EPGImport nie podaje postepu w obrebie zrodla)."""
+        if left is None:
+            return
+        self._total = max(self._total, left + 1)
+        done = self._total - (left + 1)
+        try:
+            self["progress"].setValue(int(done * 100 / self._total) if self._total else 0)
+        except Exception:  # noqa: BLE001
+            pass
+        if self._total > 1:
+            self["counter"].setText("źródło %d / %d  (%d:%02d)" % ((done + 1, self._total) + divmod(self._ticks, 60)))
 
     def _poll(self):
         from . import epg
@@ -4121,11 +4272,8 @@ class PLMakerEpgProgress(SafeScreen, Screen, _Base):
         if running:
             self._seen_running = True
             self["counter"].setText("%d:%02d" % divmod(self._ticks, 60))
-            self["text"].setText(text or "Pobieranie...")
-            try:
-                self["progress"].setValue((self._ticks * 3) % 100)   # brak znanej sumy - pasek "zyje"
-            except Exception:  # noqa: BLE001
-                pass
+            self["text"].setText((text or "Pobieranie...") + "\nNiebieski – pobieraj w tle.")
+            self._setSourceProgress(epg.import_sources_left())
             return
         if self._seen_running or self._ticks >= self.START_GRACE:
             if not self._finished:
@@ -4164,7 +4312,8 @@ class PLMakerProgress(SafeScreen, Screen, _Base):
         self["stage"] = Label("Przygotowanie...")
         self["progress"] = ProgressBar()
         self["counter"] = Label("")
-        self["text"] = Label("")
+        # tekst od pierwszej klatki - okno nigdy nie stoi puste, zanim przyjdzie pierwszy postep z watku
+        self["text"] = Label(PROGRESS_START_TEXT)
         self["key_red"] = StaticText("Przerwij")
         self["key_green"] = StaticText("")
         self["key_yellow"] = StaticText("")
@@ -4791,7 +4940,8 @@ def info_text() -> str:
     lines.append(format_status(state, _next_run(), _worker_running()))
     cov = coverage_of(state)
     if cov:
-        lines.append("Program TV: %d z %d kanałów (%d%%)" % (cov["matched"], cov["total"], cov["pct"]))
+        lines.append("Program TV: %d z %d kanałów (%d%%)%s" % (cov["matched"], cov["checked"], cov["pct"],
+                                                               cov["extra"]))
     lines.append("")
     try:
         stypes = ", ".join(str(t[0]) for t in compat.available_service_types())

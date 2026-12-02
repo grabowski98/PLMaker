@@ -389,6 +389,62 @@ def get_session():
     return _session
 
 
+def in_gui_thread() -> bool:
+    """Enigma: True w glownym watku (petla Enigmy / reaktor Twisted). PC/testy: zawsze True."""
+    if not IS_ENIGMA:
+        return True
+    return threading.current_thread() is threading.main_thread()
+
+
+def call_in_gui(fn) -> bool:
+    """Przekazuje fn do watku GUI (reactor.callFromThread). False = brak reaktora."""
+    try:
+        from twisted.internet import reactor
+        reactor.callFromThread(fn)
+        return True
+    except Exception as e:  # noqa: BLE001
+        _log().warning("Nie mozna przekazac zadania do watku GUI: %s", e.__class__.__name__)
+        return False
+
+
+def _ref_has_events(cache, ref: str):
+    """True/False: czy cache EPG ma audycje (od teraz) dla refu; None = API nie odpowiada jak oczekiwano."""
+    try:   # jak OpenWebif /api/epgservice: ['I', (ref, 0, -1 = od teraz, -1 = bez limitu)]
+        rows = cache.lookupEvent(["I", (ref, 0, -1, -1)])
+        if isinstance(rows, (list, tuple)):
+            return any(isinstance(r, (list, tuple)) and r and isinstance(r[0], int) and r[0] > 0 for r in rows)
+    except Exception:  # noqa: BLE001
+        pass
+    try:   # zapas: biezaca audycja (Components.Sources.EventInfo)
+        from enigma import eServiceReference
+        return cache.lookupEventTime(eServiceReference(ref), -1) is not None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def epg_cache_has_events(refs):
+    """Stan cache EPG Enigmy dla podanych refow: True = ktorys ma audycje, False = zaden,
+    None = nie wiadomo (PC/testy, brak eEPGCache, inne API). Tylko watek GUI. Nigdy nie rzuca."""
+    try:
+        from enigma import eEPGCache
+        cache = eEPGCache.getInstance()
+    except Exception:  # noqa: BLE001
+        return None
+    if cache is None:
+        return None
+    answered = False
+    for ref in refs or ():
+        ref = str(ref or "").strip()
+        if not ref:
+            continue
+        has = _ref_has_events(cache, ref)
+        if has:
+            return True
+        if has is not None:
+            answered = True
+    return False if answered else None
+
+
 # ---------------------------------------------------------------- zamykanie Enigmy
 # Assert ebase.cpp "notifiers.find(fd) == notifiers.end()" przy restarcie dekodera: w trakcie zamykania nic
 # z PLMaker nie moze rejestrowac nowych deskryptorow w petli Enigmy (eConsoleAppContainer, playService
@@ -407,6 +463,13 @@ def is_shutting_down() -> bool:
         return True
     standby = sys.modules.get("Screens.Standby")
     return bool(getattr(standby, "inTryQuitMainloop", False)) if standby is not None else False
+
+
+def shutdown_final() -> bool:
+    """True tylko przy faktycznym zamykaniu Enigmy (hak reaktora / sessionstart reason=1). Samo pytanie
+    TryQuitMainloop ('Nagrywanie w toku - zrestartowac?') moze skonczyc sie na 'Nie': wtedy callbacki eTimerow
+    pomijaja prace, ale uzbrajaja timer ponownie, inaczej PLMaker przestalby dzialac az do restartu."""
+    return bool(_shutting_down)
 
 
 def set_session(session) -> None:

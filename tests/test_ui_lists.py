@@ -464,3 +464,51 @@ def test_t26_wizard_link_only_path(env):
     assert any(t.startswith("Gotowe!") for t in texts_seen)
     for t in texts_seen:
         assert TEST_PASS not in t and TEST_USER not in t
+
+
+# ------------------------------------------------------------------ audyt lens-persistence: zapis wyboru w trakcie aktualizacji
+
+def test_update_does_not_overwrite_selection_saved_meanwhile(env, monkeypatch):
+    """Aktualizacja w tle nie nadpisuje selection.json kopia wczytana na starcie: wybor zapisany w tym czasie
+    z S2/S7 zostaje, a uzytkownik dostaje podpowiedz, ze wejdzie przy nastepnej aktualizacji."""
+    _save_link()
+    _update_preview()                                          # pierwszy przebieg tworzy selection.json
+    city = model.REGIONAL_CITIES[0][0]
+    real_live = worker._live_v11
+    toggled = {}
+
+    def live_then_gui_save(*a, **k):                          # zapis z ekranu w trakcie aktualizacji
+        out = real_live(*a, **k)
+        s = selection.load()
+        s.live.items[0].on = not s.live.items[0].on
+        toggled["id"], toggled["on"] = s.live.items[0].id, s.live.items[0].on
+        s.regional = [city]
+        selection.save(s)
+        return out
+    monkeypatch.setattr(worker, "_live_v11", live_then_gui_save)
+    res = _update_preview()
+    sel = selection.load()
+    assert sel.regional == [city]
+    assert [it.on for it in sel.live.items if it.id == toggled["id"]] == [toggled["on"]]
+    assert worker.SELECTION_CHANGED_TEXT in res.warnings
+    assert os.path.exists(compat.path(worker.CHANNELS_INDEX_PATH))   # indeks kanalow i tak zapisany
+
+
+def test_s2_save_keeps_parts_changed_meanwhile(env):
+    """S2 otwarte przed koncem aktualizacji (albo obok innego ekranu) zapisuje tylko swoja grupe - nie cofa
+    zmian zapisanych w selection.json w miedzyczasie."""
+    _save_link()
+    session = env.session
+    scr, got = _open_s2(env)
+    session.run_timers()
+    city = model.REGIONAL_CITIES[0][0]
+    s = selection.load()                                       # w tym czasie: inny ekran / koniec aktualizacji
+    s.regional = [city]
+    s.favourites.keys = ["ulubiony-w-tle"]
+    selection.save(s)
+    press(scr, "blue")                                         # odznacz wszystkie
+    press(scr, "green")
+    _answer_until_closed(session, scr, [("Nie wybrano żadnego bukietu", True), ("Zaktualizować teraz?", False)])
+    sel = selection.load()
+    assert sel.regional == [city] and sel.favourites.keys == ["ulubiony-w-tle"]
+    assert sel.live.items and not any(it.on for it in sel.live.items)

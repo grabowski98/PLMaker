@@ -93,6 +93,30 @@ def test_preview_details_first_names_and_limits():
     assert ui.format_preview_details(None) == ""
 
 
+
+def test_preview_details_by_design_line():
+    details = {"bouquets": [], "other": [], "epg_checked": True, "no_epg_count": 0, "no_epg": [],
+               "no_epg_expected": 230}
+    text = ui.format_preview_details(details)
+    assert "Wszystkie kanały TV mają przypisane EPG." in text
+    assert "Bez programu z założenia (24/7, VOD, wydarzenia): 230" in text
+
+
+def test_coverage_of_excludes_by_design():
+    # stan z dekodera: 274 z 529, z czego 230 z zalozenia bez programu -> procent liczony z 299
+    state = {"epg_coverage": {"matched": 274, "total": 529, "expected": 230, "missing": ["TV Mazowsze"],
+                              "expected_names": ["24/7 Bajki"], "by_source": {"iptvepg": 203}}}
+    cov = ui.coverage_of(state)
+    assert cov["checked"] == 299 and cov["pct"] == 92 and cov["expected"] == 230
+    text = ui.settings.EPG_COVERAGE_FMT % cov
+    assert text.startswith("Program dla 274 z 299 kanałów (92%), 230 bez programu z założenia.")
+    assert "program TV: 92%" in ui.status_line(state, 0)
+    old = ui.coverage_of({"epg_coverage": {"matched": 274, "total": 529}})   # state.json sprzed 2.1.7
+    assert old["checked"] == 529 and old["pct"] == 52 and old["extra"] == ""
+    assert (ui.settings.EPG_COVERAGE_FMT % old).startswith("Program dla 274 z 529 kanałów (52%). INFO")
+    allx = ui.coverage_of({"epg_coverage": {"matched": 0, "total": 5, "expected": 9}})
+    assert allx["expected"] == 5 and allx["pct"] == 100
+
 # ------------------------------------------------------------------ klawisze podgladu
 
 def _keymap_actions(context):
@@ -216,3 +240,46 @@ def test_ipk_contains_icon():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert "plugin.png" in mod.collect_files(PLUGIN_DIR)
+
+
+@pytest.mark.parametrize("link", ["http://h.example:8080/kowalski/Haselko",
+                                  "http://h.example:8080/playlist/kowalski/Haselko/m3u_plus"])
+def test_mask_link_display_hides_path_credentials(link):
+    from PLMaker import log
+    log.clear_secrets()
+    shown = ui.mask_link_display(link)
+    assert "kowalski" not in shown and "Haselko" not in shown
+
+
+# ---------------------------------------------------------------- skorka UHD (pulpit 3840x2160)
+
+@pytest.mark.parametrize("width", [3840, 1920, 1280])
+def test_skins_follow_desktop_resolution(monkeypatch, width):
+    from PLMaker import compat, skin_fhd, ui_player, ui_wizard
+    monkeypatch.setattr(compat, "desktop_width", lambda: width)
+    f = skin_fhd.factor()
+    assert f == {3840: 2.0, 1920: 1.0, 1280: skin_fhd.HD_FACTOR}[width]
+    checklist = skin_fhd.skin("PLMakerChecklist")
+    player_list = ui_player._skin(ui_player._list_skin())
+    main = ui._pick_skin(ui.PLMakerMainMenu)
+    settings_skin = ui._skin_for(ui.PLMakerSettings.SKIN_FHD, ui.PLMakerSettings.SKIN_HD)
+    wizard_skin = ui._skin_for(ui_wizard.WizardTestStep.SKIN_FHD, ui_wizard.WizardTestStep.SKIN_HD)
+    if width == 3840:      # ekrany na caly pulpit 4K, nie w lewej gornej cwiartce
+        assert 'size="3840,2160"' in checklist and 'size="1920,1080"' not in checklist
+        assert 'itemHeight="%d"' % (skin_fhd.item_height("PLMakerChecklist") * 2) in checklist
+        assert 'size="3840,2160"' in player_list
+        assert main == ui._scale_skin(ui.PLMakerMainMenu.SKIN_FHD, 2.0) != ui.PLMakerMainMenu.SKIN_FHD
+        assert settings_skin == ui._scale_skin(ui.PLMakerSettings.SKIN_FHD, 2.0)
+        assert wizard_skin == ui._scale_skin(ui_wizard.WizardTestStep.SKIN_FHD, 2.0)
+    elif width == 1920:    # FHD: XML bez zmian
+        assert 'size="1920,1080"' in checklist
+        assert player_list == ui_player._list_skin()
+        assert main == ui.PLMakerMainMenu.SKIN_FHD
+        assert settings_skin == ui.PLMakerSettings.SKIN_FHD
+        assert wizard_skin == ui_wizard.WizardTestStep.SKIN_FHD
+    else:                  # HD: jak dotad
+        assert 'size="1280,720"' in checklist
+        assert main == ui.PLMakerMainMenu.SKIN_HD
+        assert settings_skin == ui.PLMakerSettings.SKIN_HD
+        assert wizard_skin == ui_wizard.WizardTestStep.SKIN_HD
+    assert ui_player._sc(100) == int(round(100 * f))
