@@ -218,6 +218,12 @@ def _target_path() -> str:
 class _LazyLogHandler(logging.Handler):
     """Otwiera plik przy pierwszym wpisie i po zmianie compat.set_root (testy)."""
 
+    fallback_name = "plmaker.log"
+    max_bytes = MAX_BYTES
+
+    def _target(self) -> str:
+        return _target_path()
+
     def __init__(self):
         super().__init__()
         self._inner = None
@@ -229,7 +235,7 @@ class _LazyLogHandler(logging.Handler):
         d = os.path.dirname(p)
         if d and not os.path.isdir(d):
             os.makedirs(d, exist_ok=True)
-        h = _PrivateRotatingHandler(p, maxBytes=MAX_BYTES, backupCount=BACKUP_COUNT,
+        h = _PrivateRotatingHandler(p, maxBytes=self.max_bytes, backupCount=BACKUP_COUNT,
                                     encoding="utf-8", delay=False)
         h.setFormatter(self.formatter)
         return h
@@ -238,11 +244,11 @@ class _LazyLogHandler(logging.Handler):
         return self._inner_path
 
     def _ensure(self):
-        want = _target_path()
+        want = self._target()
         if self._inner is not None and self._inner_path == want:
             return self._inner
         self.close_inner()
-        for p in (want, os.path.join(tempfile.gettempdir(), "plmaker.log")):
+        for p in (want, os.path.join(tempfile.gettempdir(), self.fallback_name)):
             try:
                 self._inner = self._make_inner(p)
                 # przy fallbacku tez zapamietujemy `want`, aby nie probowac ponownie przy kazdym wpisie
@@ -288,6 +294,20 @@ class _LazyLogHandler(logging.Handler):
         return getattr(self, "_real_path", None)
 
 
+class _ErrorLogHandler(_LazyLogHandler):
+    """Kopia ostrzezen i bledow na flashu (maly plik z rotacja) - /tmp znika po restarcie."""
+
+    fallback_name = "plmaker-errors.log"
+    max_bytes = 64 * 1024
+
+    def __init__(self):
+        super().__init__()
+        self.setLevel(logging.WARNING)
+
+    def _target(self) -> str:
+        return compat.path(compat.ERROR_LOG_FILE)
+
+
 def _setup():
     global _handler
     with _setup_lock:
@@ -299,6 +319,7 @@ def _setup():
             base.setLevel(logging.INFO)
         _handler = _LazyLogHandler()
         base.addHandler(_handler)
+        base.addHandler(_ErrorLogHandler())
 
 
 def get_logger(name: str = "PLMaker") -> logging.Logger:

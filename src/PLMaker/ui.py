@@ -348,7 +348,9 @@ _MAIN_FHD = _screen("PLMakerMainMenu", PRODUCT, 1600, 940, """
 	<widget name="menu" position="30,20" size="700,700" font="Regular;32" itemHeight="58" scrollbarMode="showOnDemand" />
 	<eLabel position="750,20" size="2,700" backgroundColor="#00505050" />
 	<widget name="status" position="780,20" size="790,700" font="Regular;28" valign="top" />
-	<widget name="statusline" position="30,730" size="1540,40" font="Regular;25" valign="center" foregroundColor="#00c8c8c8" />
+	<widget name="statusline" position="30,730" size="1000,40" font="Regular;25" valign="center" foregroundColor="#00c8c8c8" />
+	<widget name="acc_ok" position="1040,730" size="530,40" font="Regular;27" halign="right" valign="center" foregroundColor="#0000d060" />
+	<widget name="acc_bad" position="1040,730" size="530,40" font="Regular;27" halign="right" valign="center" foregroundColor="#00ff4040" transparent="1" />
 	<eLabel position="30,775" size="1540,2" backgroundColor="#00505050" />
 	<widget name="info" position="30,782" size="1540,80" font="Regular;26" valign="center" />
 """, logo=skin_fhd.LOGO_BIG)
@@ -894,6 +896,74 @@ def expiry_in_words(exp_date, now: Optional[float] = None) -> str:
     if days == 1:
         return "jutro"
     return "za %d dni" % days
+
+
+def account_footer(state, now: Optional[float] = None):
+    """(zielony, czerwony) napis o koncie na dole menu glownego - zawsze wypelniony najwyzej jeden."""
+    acc = state.get("account") if isinstance(state, dict) else None
+    if not isinstance(acc, dict) or not acc:
+        return "", ""
+    text = account_status_pl(acc, now)
+    if text == "nieznany":
+        return "", ""
+    date = _fmt_date(acc.get("exp_date"))
+    if text in ("aktywne", "próbne"):
+        label = "Konto aktywne" if text == "aktywne" else "Konto próbne"
+        return label + (" do %s" % date if date else ""), ""
+    if text == "wygasło":
+        return "", "Konto wygasło" + (" %s" % date if date else "")
+    return "", log.mask("Konto: %s" % text)
+
+
+def remember_account(info) -> None:
+    """Po 'Status konta' zapisuje swiezy stan konta (np. po przedluzeniu), zeby dol menu byl aktualny."""
+    if not (isinstance(info, dict) and info.get("http_ok") and "exp_date" in info):
+        return
+    try:
+        state = settings.load_state()
+        state["account"] = dict((k, info.get(k)) for k in
+                                ("auth", "status", "exp_date", "max_connections", "active_cons", "is_trial"))
+        settings.save_state(state)
+    except Exception as exc:  # noqa: BLE001
+        _log.debug("Zapis stanu konta: %s", _err_text(exc))
+
+
+ACCOUNT_DEAD_TEXT = ("%s.\n\nDostawca nie udostępni listy, więc nic nie pobieram. Obecne bukiety zostają. "
+                     "Po przedłużeniu konta spróbuj ponownie.")
+
+
+def guard_account(owner, action, allow: bool = False):
+    """Gdy zapamietany stan konta jest zly, pytamy panel na swiezo; nadal zly -> nie pobieramy.
+    Aktywne konto i brak sieci/odpowiedzi: dzialamy jak dotad. allow: mozna wejsc mimo to (Player: pobrane)."""
+    try:
+        bad = account_footer(settings.load_state())[1]
+        from . import player
+        source = player.load_source() if bad else None
+    except Exception:  # noqa: BLE001
+        bad, source = "", None
+    if not bad or source is None:
+        action()
+        return
+    owner = as_owner(owner)
+    client = player.PlayerClient(source, options=settings.get_options())
+
+    def done(info):
+        remember_account(info)
+        still = account_footer({"account": info})[1] if (info or {}).get("http_ok") and "exp_date" in info else ""
+        if not still:
+            action()
+        elif allow:
+            # tytul niesie tresc: ChoiceBox OpenATV nie pokazuje parametru text
+            owner._choose(still, [("Wróć", "back"), ("Otwórz mimo to (pobrane filmy)", "go")],
+                          lambda value: action() if value == "go" else None)
+        else:
+            owner._message(ACCOUNT_DEAD_TEXT % still, "error")
+
+    try:
+        owner["info"].setText(ACCOUNT_CHECKING)
+    except Exception:  # noqa: BLE001
+        pass
+    compat.run_in_thread(client.account_status, on_done=done, on_error=lambda exc: action())
 
 
 def format_status(state: dict, next_run: int, running: bool) -> str:
@@ -1782,9 +1852,11 @@ MAIN_ITEMS = [
     ("Bukiety kanałów", "bouquets",
      "Wybierz, które kategorie dostawcy mają być bukietami. Tu zmienisz też ich nazwy i kolejność."),
     (PLAYER_LABEL, "player", PLAYER_DESC),
+    ("Aktualizacja wtyczki", "plugin_update",
+     "Sprawdza nową wersję PLMaker i instaluje ją jednym przyciskiem (z kopią ustawień). Także z pliku .ipk."),
     ("Status konta", "account", "Do kiedy ważne konto, ile połączeń naraz i czy serwer dostawcy odpowiada."),
     (MORE_LABEL, "more",
-     "Podgląd zmian, filmy w bukietach, informacje i log, aktualizacja wtyczki, kreator, usuwanie bukietów."),
+     "Podgląd zmian, filmy w bukietach, informacje i log, kreator, usuwanie bukietów."),
     ("Kopie zapasowe", "backups",
      "Przywróć bukiety sprzed aktualizacji – kopia powstaje sama przed każdą zmianą. MENU – eksport i import "
      "ustawień."),
@@ -1796,8 +1868,6 @@ MORE_ITEMS = [
     ("Filmy i seriale w bukietach", "media",
      "Tryb zgodności: filmy i odcinki jako kanały w bukietach (bez przewijania). Zwykle wystarczy PLMaker Player."),
     ("Informacje i log", "about", "Wersja, ostatnia aktualizacja, środowisko dekodera i log do zgłaszania błędów."),
-    ("Aktualizacja wtyczki", "plugin_update",
-     "Sprawdza nową wersję PLMaker i instaluje ją jednym przyciskiem (z kopią ustawień). Także z pliku .ipk."),
     ("Kreator konfiguracji od nowa", "wizard", "Link, wybór bukietów, miasta TVP3 i trzy pytania – krok po kroku."),
     ("Porządki: inne bukiety IPTV…", "foreign", "Usuwa wybrane bukiety IPTV innych wtyczek (z listą i kopią)."),
     ("Usuń bukiety %s…" % PRODUCT, "remove",
@@ -1884,6 +1954,7 @@ def account_status_flow(owner, on_done=None):
     client = player.PlayerClient(source, options=settings.get_options())
 
     def done(info):
+        remember_account(info)
         text = player.format_account_status(info or {})
         warn = player.expiry_warning(info, player._opt(settings.get_options(), "expiry_warn_days", 7)) \
             if (info or {}).get("http_ok") else ""
@@ -1929,6 +2000,23 @@ def about_short() -> str:
             % (PRODUCT, __version__, __version__, compat.python_version(), compat.LOG_FILE, _HERE))
 
 
+SLOW_MS = 200
+
+
+def timed(func):
+    """Zapisuje w logu dzialania menu trwajace ponad SLOW_MS (szukanie przyczyny zamulania)."""
+    def wrapper(self, *args, **kwargs):
+        start = time.monotonic()
+        try:
+            return func(self, *args, **kwargs)
+        finally:
+            ms = int((time.monotonic() - start) * 1000)
+            if ms > SLOW_MS:
+                _log.info("Wolne: menu %s %d ms", func.__name__, ms)
+    wrapper.__name__ = func.__name__
+    return wrapper
+
+
 class PLMakerMainMenu(SafeScreen, Screen, _Base):
     SKIN_FHD = _MAIN_FHD
     SKIN_HD = _scale_skin(_MAIN_FHD, _HD)
@@ -1941,9 +2029,12 @@ class PLMakerMainMenu(SafeScreen, Screen, _Base):
         if hasattr(self, "onClose"):
             self.onClose.append(self._cancelBackgroundQueries)
         self._listBusy = False
+        self._newCount = 0
         self["menu"] = MenuList(self._items())
         self["status"] = Label("")
         self["statusline"] = Label("")
+        self["acc_ok"] = Label("")
+        self["acc_bad"] = Label("")
         self["info"] = Label("")
         self["key_red"] = StaticText("Zamknij")
         self["key_green"] = StaticText("Aktualizuj kanały")
@@ -1979,8 +2070,8 @@ class PLMakerMainMenu(SafeScreen, Screen, _Base):
         if not player_available():
             items = [(PLAYER_LABEL_OFF if a == "player" else lbl, a) for lbl, a in items]
         new_ver = plugin_update_version()
-        if new_ver:                                   # nowa wersja wtyczki - widoczna bez szukania w "Więcej"
-            items.insert(len(items) - 3, (UPDATE_ITEM_FMT % new_ver, "plugin_update"))
+        if new_ver:                                   # nowa wersja wtyczki - widoczna w nazwie pozycji
+            items = [(UPDATE_ITEM_FMT % new_ver, a) if a == "plugin_update" else (lbl, a) for lbl, a in items]
         try:
             if layout_question_pending():
                 items.insert(0, (LAYOUT_ITEM[0], LAYOUT_ITEM[1]))
@@ -1995,9 +2086,19 @@ class PLMakerMainMenu(SafeScreen, Screen, _Base):
             except Exception:  # noqa: BLE001
                 pass
         self.refresh()
+        self._importKeys()
         # kreator / pytanie o uklad otwieramy chwile po pokazaniu menu (nie w trakcie budowy ekranu)
         self._startTimer = self._newTimer(self._autoStart)
         self._startTimer.start(200, True)
+
+    def _importKeys(self):
+        try:
+            from . import keyfile
+            names = keyfile.import_files()
+            if names:
+                compat.add_popup("PLMaker: wczytano klucze z pliku (%d). Plik usunięto." % len(names), "info", 8)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("Klucze z pliku: %s", _err_text(exc))
 
     def _autoStart(self):
         """Brak linku -> kreator (raz na uruchomienie Enigmy); po migracji z ukladem tematycznym -> S20."""
@@ -2016,6 +2117,7 @@ class PLMakerMainMenu(SafeScreen, Screen, _Base):
             _log.warning("Start menu: %s", _err_text(exc))
 
     # --- status ---
+    @timed
     def refresh(self):
         if self._closedFlag:
             return
@@ -2032,6 +2134,13 @@ class PLMakerMainMenu(SafeScreen, Screen, _Base):
         self["status"].setText(text)
         # 2.0: wiersz pod lista dublowal panel stanu (te same daty i liczby) - teraz mowi, jakie klawisze dzialaja
         self["statusline"].setText(MAIN_KEYS_HINT)
+        ok_text, bad_text = account_footer(state)
+        self["acc_ok"].setText(ok_text)
+        self["acc_bad"].setText(bad_text)
+        try:
+            self._newCount = _selection_mod().new_count(load_selection().live)
+        except Exception:  # noqa: BLE001
+            self._newCount = 0
         items = self._items()
         try:
             if items != [tuple(x[:2]) for x in (self["menu"].list or [])]:
@@ -2040,6 +2149,7 @@ class PLMakerMainMenu(SafeScreen, Screen, _Base):
             self["menu"].setList(items)
         self._updateInfo()
 
+    @timed
     def _updateInfo(self):
         if self._closedFlag:
             return
@@ -2055,14 +2165,11 @@ class PLMakerMainMenu(SafeScreen, Screen, _Base):
             text = LAYOUT_ITEM[2]
         elif action == "player":
             text = PLAYER_DESC if player_available() else PLAYER_OFF_DESC
-        elif action == "plugin_update":
+        elif action == "plugin_update" and plugin_update_version():
             text = UPDATE_ITEM_DESC
         else:
             text = dict((a, d) for _l, a, d in MAIN_ITEMS).get(action, "")
-            try:
-                n = _selection_mod().new_count(load_selection().live)
-            except Exception:  # noqa: BLE001
-                n = 0
+            n = self._newCount
             if n and action in (None, "update", "bouquets"):
                 text = "Dostawca dodał nowe kategorie: %d. Zobacz w „Bukiety kanałów”." % n
         self["info"].setText(text)
@@ -2091,6 +2198,7 @@ class PLMakerMainMenu(SafeScreen, Screen, _Base):
     def keyInfo(self):
         self._message(about_short(), "info")
 
+    @timed
     def _run(self, action):
         try:
             if action in NEEDS_LINK and not settings.load_source().link:
@@ -2099,9 +2207,10 @@ class PLMakerMainMenu(SafeScreen, Screen, _Base):
         except Exception:  # noqa: BLE001
             pass
         handler = {
-            "update": lambda: ask_first_run_bouquets(self, lambda: run_update(self, "manual")),
-            "preview": lambda: run_update(self, "preview"),
-            "media_update": lambda: run_media_update(self),
+            "update": lambda: guard_account(
+                self, lambda: ask_first_run_bouquets(self, lambda: run_update(self, "manual"))),
+            "preview": lambda: guard_account(self, lambda: run_update(self, "preview")),
+            "media_update": lambda: guard_account(self, lambda: run_media_update(self)),
             "bouquets": lambda: open_list(self, "S2:live", lambda *a: self.refresh()),
             "media": lambda: open_page(self, "S9", SetupContext(), self._afterChild),
             "settings": self._openSettings,
@@ -2110,7 +2219,7 @@ class PLMakerMainMenu(SafeScreen, Screen, _Base):
             "plugin_update": lambda: open_plugin_update(self, self._afterChild),
             "remove": self._removeAll,
             "remove_all": lambda: delete_all_flow(self, on_done=lambda *a: self.refresh()),
-            "player": lambda: open_player(self, on_close=self.refresh),
+            "player": lambda: guard_account(self, lambda: open_player(self, on_close=self.refresh), allow=True),
             "account": lambda: account_status_flow(self, on_done=self._afterChild),
             "foreign": lambda: foreign_cleanup_flow(self, on_done=lambda *a: self.refresh()),
             "wizard": self._openWizard,

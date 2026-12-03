@@ -66,9 +66,9 @@ def test_main_menu_short_and_grouped(gui):
     # wlasciciel 01.12: Status konta, Więcej opcji, Kopie zapasowe, Ustawienia na samym koncu
     assert actions[:4] == ["update", "media_update", "bouquets", "player"]
     assert actions[-4:] == ["account", "more", "backups", "settings"]
-    assert len(actions) <= 8                     # 2.0: osobne "Aktualizuj filmy i seriale"
+    assert len(actions) <= 9 and actions[4] == "plugin_update"      # 2.2: aktualizacja wtyczki na wierzchu
     assert not set(actions) & set(a for _l, a, _d in ui.MORE_ITEMS)
-    assert {"preview", "media", "about", "plugin_update", "wizard", "foreign", "remove", "remove_all"} == \
+    assert {"preview", "media", "about", "wizard", "foreign", "remove", "remove_all"} == \
         set(a for _l, a, _d in ui.MORE_ITEMS)
     _ui_mod, menu = _menu(gui)
     menu._run("more")
@@ -577,10 +577,10 @@ def test_wizard_abort_step1_save_error_keeps_screen(gui, monkeypatch):
 def test_version_21():
     """Wydanie 2.1.0: nowsze niz 2.0.x; wersja w control zgodna z __version__."""
     from PLMaker import __version__, updater
-    assert __version__ == "2.1.7"
+    assert __version__ == "2.2.0"
     assert updater.compare_versions(__version__, "2.0.3") == 1
     with open(os.path.join(ROOT, "packaging", "CONTROL", "control"), encoding="utf-8") as f:
-        assert re.search(r"(?m)^Version: 2\.1\.7$", f.read())
+        assert re.search(r"(?m)^Version: 2.2.0$", f.read())
 
 
 def _build_mod():
@@ -619,3 +619,15 @@ def test_open_list_routes_optional_lists(gui, monkeypatch):
     monkeypatch.delattr(ul, "open_foreign", raising=False)
     ui.open_list(owner, "S10f")                                       # brak funkcji -> komunikat, bez wyjatku
     assert dialog_text(gui.session.top()) == ui.DELETE_UNAVAILABLE
+
+
+def test_account_footer_colors():
+    ui = _ui()
+    now = 1_800_000_000
+    ok, bad = ui.account_footer({"account": {"auth": True, "status": "Active", "exp_date": now + 86400}}, now)
+    assert ok.startswith("Konto aktywne do ") and bad == ""
+    ok, bad = ui.account_footer({"account": {"auth": True, "status": "Active", "exp_date": now - 86400}}, now)
+    assert ok == "" and bad.startswith("Konto wygasło ")
+    ok, bad = ui.account_footer({"account": {"auth": True, "status": "Expired", "exp_date": now - 86400}}, now)
+    assert ok == "" and bad.startswith("Konto wygasło")
+    assert ui.account_footer({}, now) == ("", "")

@@ -492,3 +492,75 @@ def test_run_console_execute_failure_reports_done(monkeypatch):
     updater.run_console("opkg install x", lambda rc, txt: out.append(rc))
     assert out == [1]
     assert updater._consoles == []
+
+
+# ---------------------------------------------------------------- 2.1.9: okno aktualizacji nie moze zawisnac
+
+def _gc_console(monkeypatch):
+    """Components.Console jak w openATV: obiekt trzyma sam siebie (cykl), z zewnatrz nikt."""
+    import sys
+    import types
+    import weakref
+    made = []
+
+    class Console(object):
+        def ePopen(self, cmd, callback):
+            self.callback = callback
+            self.cycle = self
+            made.append(weakref.ref(self))
+
+    mod = types.ModuleType("Components.Console")
+    mod.Console = Console
+    monkeypatch.setitem(sys.modules, "Components", types.ModuleType("Components"))
+    monkeypatch.setitem(sys.modules, "Components.Console", mod)
+    monkeypatch.setattr(updater.compat, "is_shutting_down", lambda: False)
+    monkeypatch.setattr(updater, "_consoles", [])
+    return made
+
+
+def test_run_console_components_console_survives_gc(monkeypatch):
+    import gc
+    made = _gc_console(monkeypatch)
+    out = []
+    updater.run_console("opkg install x", lambda rc, txt: out.append((rc, txt)))
+    gc.collect()
+    console = made[0]()
+    assert console is not None, "GC zebral Console - appClosed nigdy by nie przyszedl"
+    console.callback(b"ok", 0, None)
+    assert out == [(0, "ok")] and updater._consoles == []
+
+
+def _silent_install(monkeypatch, after, files):
+    ver = {"v": "2.1.8"}
+    results, callbacks = [], []
+    monkeypatch.setattr(updater, "check_package", lambda ipk: "2.1.9")
+    monkeypatch.setattr(updater, "installed_version", lambda: ver["v"])
+    monkeypatch.setattr(updater, "files_version", lambda: files)
+    monkeypatch.setattr(updater, "clean_pyc", lambda: 0)
+    monkeypatch.setattr(updater, "_save_cache", lambda d: None)
+    monkeypatch.setattr(updater, "_watchdogs", [])
+
+    def run(cmd, cb):
+        ver["v"] = after
+        callbacks.append(cb)          # wynik "nie przychodzi"
+    monkeypatch.setattr(updater, "run_console", run)
+    updater.install_ipk("/tmp/x.ipk", lambda ok, msg: results.append(ok))
+    return results, callbacks[0], updater._watchdogs[0]
+
+
+def test_install_without_callback_is_confirmed_from_opkg_db(monkeypatch):
+    results, callback, timer = _silent_install(monkeypatch, "2.1.9", "2.1.9")
+    assert results == [] and timer.isActive()
+    timer.fire()
+    assert results == [True] and updater._watchdogs == [] and not timer.isActive()
+    callback(0, "spozniony")                       # drugi raz nie otwiera nic
+    assert results == [True]
+
+
+def test_install_without_callback_and_no_new_version_gives_up(monkeypatch):
+    results, _callback, timer = _silent_install(monkeypatch, "2.1.8", "2.1.8")
+    for _ in range(updater.INSTALL_CHECK_MAX - 1):
+        timer.fire()
+    assert results == []
+    timer.fire()
+    assert results == [False]

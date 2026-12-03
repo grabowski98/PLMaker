@@ -163,6 +163,18 @@ def _check_connections(options):
     return info.get("active_cons"), info.get("max_connections")
 
 
+def _account_expired() -> str:
+    """Komunikat, gdy zapamietane konto jest po terminie (zamiast samego 'wznawiam')."""
+    try:
+        from . import settings
+        exp = int((settings.load_state().get("account") or {}).get("exp_date") or 0)
+    except Exception:  # noqa: BLE001
+        return ""
+    if exp <= 0 or exp > time.time():
+        return ""
+    return "Konto wygasło – dostawca nie daje obrazu. Przedłuż konto."
+
+
 class _Toast(object):
     """Maly komunikat bez przejmowania pilota (instantiateDialog bez exec, MessageBox bez akcji) - jak
     ZapError w OpenATV. Gdy sie nie da: Notifications.AddPopup z limitem czasu."""
@@ -806,6 +818,9 @@ class SessionMonitor(object):
         self._slot_said = False
 
     def _say(self, text):
+        dead = _account_expired()
+        if dead:
+            text = dead
         try:
             self._notify(text)
         except Exception as e:  # noqa: BLE001
@@ -883,6 +898,14 @@ class SessionMonitor(object):
                 self.limit_logged = True
                 logger.warning("Watchdog: %s %s nadal stoi - limit %d prob na %d s, czekam",
                                what, self._label(), MAX_RESTARTS, RESTART_WINDOW_S)
+            self.last_progress = now
+            return False
+        if self.info["kind"] != pdata.KIND_LIVE and self.pos <= 0 and self.restarts:
+            # pozycja ani razu nie ruszyla (usunieta u dostawcy / blad HTTP) - nie ponawiamy w kolko
+            if not self.gave_up:
+                self.gave_up = True
+                logger.warning("Watchdog: %s %s nie rusza - nie ponawiam", what, self._label())
+                self._say("Ta pozycja się nie odtwarza – dostawca mógł ją usunąć. Wybierz inną.")
             self.last_progress = now
             return False
         self.restarts.append(now)

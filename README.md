@@ -162,9 +162,16 @@ Pakiet w wersji 2.1 instaluje polecenie `plmaker` w konsoli dekodera:
    Używaj pełnego restartu dekodera. Sam restart GUI zostawia w pamięci stare moduły
    (na Zgemma H11.S potrafi też zawiesić dekoder).
 
+### Klucze z pliku
+
+Zamiast wpisywać pilotem, wgraj plik `/tmp/plmaker_klucze.txt` (albo na USB/HDD) z liniami `nazwa=wartość`:
+`telegram_token`, `telegram_chat_id`, `ha_token`, `ha_webhook_url`, `tmdb_api_key`, `subs_api_key`,
+`subs_username`, `subs_password`. Po otwarciu PLMaker klucze są wczytywane, a plik usuwany. To samo można
+wpisać w panelu WWW („Klucze i długie linki”).
+
 ### Aktualizacja wtyczki
 
-**PLMaker → Więcej opcji → Aktualizacja wtyczki.** PLMaker sprawdza najnowsze wydanie na GitHubie
+**PLMaker → Aktualizacja wtyczki.** PLMaker sprawdza najnowsze wydanie na GitHubie
 (raz na dobę także sam), pokazuje listę zmian, pobiera `.ipk`, sprawdza sumę SHA-256 z `SHA256SUMS`,
 robi kopię `/etc/enigma2` i `/etc/epgimport` (na HDD albo w `/tmp`), instaluje pakiet przez opkg
 i proponuje pełny restart dekodera. Ten sam ekran zainstaluje też plik `.ipk` wgrany ręcznie do `/tmp`,

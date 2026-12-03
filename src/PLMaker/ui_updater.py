@@ -282,7 +282,7 @@ def notify_update(info: dict) -> None:
         Notifications.AddNotificationWithCallback(uisafe.guard(answer, "powiadomienie o nowej wersji"), ChoiceBox, title=text, list=list(NOTIFY_CHOICES))
     except Exception as exc:  # noqa: BLE001 - starsze obrazy: sam popup
         _log.debug("AddNotificationWithCallback: %s", exc)
-        compat.add_popup(text + " (PLMaker → Więcej opcji → Aktualizacja wtyczki)", "info", 15)
+        compat.add_popup(text + " (PLMaker → Aktualizacja wtyczki)", "info", 15)
 
 
 def daily_check() -> bool:

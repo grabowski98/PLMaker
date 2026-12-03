@@ -496,6 +496,8 @@ def row_right(mode: str, item, store=None) -> str:
             parts.append(tags)
         if item.get("rating"):
             parts.append("★ %s" % item["rating"])
+    if store is not None and mode == "favourites" and store.is_missing(item):
+        parts.append("niedostępne")
     if mode in ("search", "recent", "favourites"):
         parts.append({KIND_VOD: "Film", KIND_SERIES: "Serial", KIND_EPISODE: "Odcinek"}.get(kind, ""))
     if kind == KIND_EPISODE and item.get("duration"):
@@ -1023,6 +1025,16 @@ class PlayerScreen(SafeScreen, Screen):
             return
         client = self.ctx.client
         m = self.mode
+        if m == "favourites" and self.ctx.store.is_missing(item):
+            def drop(answer, gone=item):
+                if answer == "yes":
+                    self.ctx.store.toggle_favourite(gone)
+                    self.ctx.store.save()
+                    self.refreshRows()
+
+            self._choice("Usunąć niedostępną pozycję?",
+                         [("Zostaw", "no"), ("Usuń", "yes")], drop)
+            return
         if m == "start":
             self._openStart(item)
         elif m == "search_home":
@@ -1162,6 +1174,8 @@ class PlayerScreen(SafeScreen, Screen):
             opts.append(("Usuń z listy „Ostatnio oglądane”", "drop_recent"))
         if self.mode == "new_episodes" and item is not None:
             opts.append(("Usuń z listy „Nowe odcinki”", "drop_new"))
+        if self.mode in ("continue", "recent", "favourites") and item is not None:
+            opts.append(("Wyczyść całą listę…", "clear_list"))
         if self.mode == "start":
             opts.append(("Ostatnio oglądane ›", "recent"))
             opts.append(("Kontynuuj oglądanie – cała lista ›", "continue"))
@@ -1204,6 +1218,14 @@ class PlayerScreen(SafeScreen, Screen):
                 _drop_new_episode(item)
                 self._all = [i for i in self._all if i is not item]
                 self.refreshRows()
+            elif key == "clear_list":
+                def sure(answer, which=self.mode):
+                    if answer == "yes":
+                        store.clear_list(which)
+                        store.save()
+                        self.refreshRows()
+
+                self._choice("Wyczyścić całą listę?", [("Nie", "no"), ("Tak, wyczyść", "yes")], sure)
             elif key == "clear_searches":
                 store.clear_searches()
                 store.save()
@@ -1567,7 +1589,32 @@ def ask_resume(session, pos: int, go, on_cancel=None):
     uisafe.open_screen(session, chosen, ChoiceBox, title="Ten film był oglądany", list=resume_choices(pos))
 
 
-def start_player(session, ctx: PlayerContext, playlist, index, start_pos=0, callback=None):
+ACCOUNT_DEAD_PLAY = "%s.\n\nFilm ani serial się nie odtworzy. Przedłuż konto u dostawcy."
+
+
+def _account_bad() -> str:
+    try:
+        from . import settings, ui
+        return ui.account_footer(settings.load_state())[1]
+    except Exception as exc:  # noqa: BLE001
+        _log.debug("Stan konta: %s", _err_text(exc))
+        return ""
+
+
+def start_player(session, ctx: PlayerContext, playlist, index, start_pos=0, callback=None, checked=False):
+    if not checked and _account_bad():
+        # zapamietany stan zly: pytamy dostawce na swiezo (po przedluzeniu gra od razu)
+        def go(info=None):
+            from . import ui
+            ui.remember_account(info)
+            bad = _account_bad()
+            if bad:
+                uisafe.open_screen(session, None, MessageBox, ACCOUNT_DEAD_PLAY % bad, MessageBox.TYPE_ERROR)
+            else:
+                start_player(session, ctx, playlist, index, start_pos, callback, True)
+
+        compat.run_in_thread(ctx.client.account_status, on_done=go, on_error=lambda exc: go())
+        return None
     cls = player_class()
     if cls is None:
         uisafe.open_screen(session, None, MessageBox, NO_PLAYER, MessageBox.TYPE_INFO)
@@ -2991,16 +3038,6 @@ def open_player(session, callback=None):
         ask_leave_while_downloading(session, ctx, go)
 
     scr = uisafe.open_screen(session, closed, PlayerScreen, ctx, "start", ())
-    try:   # 2.1.5: katalog do wyszukiwania laduje sie w tle (3 s po pierwszym rysowaniu), zanim ktos cos wpisze
-        warm = getattr(client, "warm_search", None)
-        if warm is not None:
-            def _go():
-                if not client.cancel.is_set():
-                    compat.run_in_thread(warm)
-            ctx.warm_timer = compat.new_timer(uisafe.guard(_go, "Player: rozgrzewka"))
-            ctx.warm_timer.start(WARM_DELAY_MS, True)
-    except Exception as e:  # noqa: BLE001
-        _log.debug("Rozgrzewka wyszukiwania: %s", _err_text(e))
     if ctx.account is None and scr is not None:
         _check_account(ctx, scr)
     return scr

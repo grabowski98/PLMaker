@@ -34,6 +34,7 @@ from http.cookies import SimpleCookie
 from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
+from . import keyfile
 from . import __version__, compat, log
 from . import notify_ext
 
@@ -111,6 +112,12 @@ class Response(object):
             if k.lower() == name.lower():
                 return v
         return ""
+
+KEY_FIELDS = (("telegram_token", "Telegram – token bota"), ("telegram_chat_id", "Telegram – chat ID"),
+              ("ha_token", "Token API dla Home Assistant"), ("ha_webhook_url", "Adres webhooka Home Assistant"),
+              ("tmdb_api_key", "Klucz API TMDB"), ("subs_api_key", "Napisy – klucz API"),
+              ("subs_username", "Napisy – login"), ("subs_password", "Napisy – hasło"))
+
 
 
 def _redirect(where: str = "/", headers=None) -> Response:
@@ -557,6 +564,13 @@ def main_page(sess: dict, status: dict, masked: dict, base: str = "") -> str:
         '<label for="p">Hasło</label><input id="p" name="password" type="password" autocomplete="new-password">'
         '<button type="submit">Zapisz</button></form>%s</section>'
         % (_e(cur), _e(base), hidden, btn("/test", "Test połączenia", "sec")))
+    fields = "".join(
+        '<label for="k_%s">%s</label><input id="k_%s" name="%s" type="password" autocomplete="new-password">'
+        % (name, _e(label), name, name) for name, label in KEY_FIELDS)
+    parts.append('<section><h2>Klucze i długie linki</h2><p class="mut">Puste pole = bez zmian. Można też plikiem '
+                 '<code>plmaker_klucze.txt</code> (/tmp albo USB), linie nazwa=wartość.</p>'
+                 '<form method="post" action="%s/keys" autocomplete="off">%s%s'
+                 '<button type="submit">Zapisz klucze</button></form></section>' % (_e(base), hidden, fields))
     parts.append('<section><h2>Home Assistant i powiadomienia</h2>'
                  '<p class="mut">API: <code>%s/api/status?token=…</code> (token pokazywany tylko raz).</p>'
                  '<div class="row">%s%s</div></section>'
@@ -739,6 +753,11 @@ class Panel(object):
         if path == "/source":
             ok, msg = save_source_from_form(req.form())
             return self._flash(sess, ok, msg)
+        if path == "/keys":
+            names = keyfile.save(dict((n, req.form().get(n, "")) for n, _l in KEY_FIELDS))
+            if names:
+                _log.info("Panel WWW: zapisano klucze: %s", ", ".join(names))
+            return self._flash(sess, bool(names), "Zapisano klucze." if names else "Nic nie wpisano.")
         if path == "/test":
             return self._flash(sess, *start_connection_test())
         if path == "/update/channels":

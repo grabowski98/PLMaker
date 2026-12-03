@@ -838,7 +838,9 @@ class PlayerStore(object):
                          "recent": recent, "favourites": favs, "lang_filter": lf,
                          "sort": data.get("sort") if data.get("sort") in dict(SORT_MODES) else DEFAULT_SORT,
                          "searches": searches[:MAX_SEARCHES], "watched": watched[-MAX_WATCHED:],
-                         "expiry_warned": _to_str(data.get("expiry_warned"))}
+                         "expiry_warned": _to_str(data.get("expiry_warned")),
+                         "missing": [_to_str(s) for s in data.get("missing", []) if _to_str(s)]
+                         if isinstance(data.get("missing"), list) else []}
 
     def save(self) -> bool:
         with self._lock:
@@ -850,6 +852,67 @@ class PlayerStore(object):
         except OSError as e:
             logger.warning("Player: zapis player.json nieudany: %s", log.mask(str(e)))
             return False
+
+    # ------------------------------------------------------------ pozycje usuniete u dostawcy
+    def is_missing(self, item) -> bool:
+        with self._lock:
+            return item_key(item) in self.data.get("missing", [])
+
+    def prune_missing(self, catalog: dict) -> int:
+        """catalog: {"vod": [rekordy panelu], "series": [...]} - tylko pelne, niepuste listy. Z Kontynuuj i
+        Ostatnio znikaja pozycje, ktorych nie ma (albo pod tym numerem jest inny tytul, np. nowy dostawca);
+        Ulubione zostaja, tylko oznaczone jako niedostepne. Zwraca liczbe usunietych z historii."""
+        def norm(text):
+            # same litery i cyfry: nazwa w historii bywa z uslugi Enigmy (":" -> " -"), inne odstepy/znaczniki
+            text = _to_str(text)
+            forms = (fold(text), fold(parse_title(text)[0])) if text else ()
+            return set(x for x in ("".join(c for c in f if c.isalnum()) for f in forms) if x)
+
+        known = {}
+        for tag, id_key in (("vod", "stream_id"), ("series", "series_id")):
+            recs = catalog.get(tag)
+            if recs:
+                known[tag] = dict((_to_str(r.get(id_key)), norm(r.get("name"))) for r in recs if isinstance(r, dict))
+
+        def gone(rec):
+            kind = rec.get("kind")
+            if kind == KIND_EPISODE:
+                sid = _to_str(rec.get("series_id"))
+                return "series" in known and bool(sid) and sid not in known["series"]
+            tag = "vod" if kind == KIND_VOD else "series" if kind == KIND_SERIES else ""
+            if tag not in known:
+                return False
+            name = known[tag].get(_to_str(rec.get("id")))
+            if name is None:
+                return True
+            mine = set()
+            for k in ("name", "title_clean"):
+                mine |= norm(rec.get(k))
+            return bool(name and mine) and not (name & mine)
+
+        with self._lock:
+            dead = [k for k, v in self.data["resume"].items() if gone(v)]
+            for key in dead:
+                del self.data["resume"][key]
+            recent = [r for r in self.data["recent"] if not gone(r)]
+            removed = len(dead) + len(self.data["recent"]) - len(recent)
+            self.data["recent"] = recent
+            checked = set(r.get("kind") for r in self.data["favourites"]
+                          if {KIND_VOD: "vod", KIND_SERIES: "series"}.get(r.get("kind")) in known)
+            old = [k for k in self.data.get("missing", []) if k.split(":", 1)[0] not in checked]
+            self.data["missing"] = old + [item_key(r) for r in self.data["favourites"]
+                                          if r.get("kind") in checked and gone(r)]
+        return removed
+
+    def clear_list(self, which: str) -> None:
+        with self._lock:
+            if which == "continue":
+                self.data["resume"] = {}
+            elif which == "recent":
+                self.data["recent"] = []
+            elif which == "favourites":
+                self.data["favourites"] = []
+                self.data["missing"] = []
 
     # ------------------------------------------------------------ filtr jezyka
     @property
@@ -1417,6 +1480,7 @@ class PlayerClient(object):
                     logger.debug("Postep biblioteki: %s", e)
 
         out = {}
+        catalog = {}
         for kind in kinds:
             cat_action, list_action, what = (("get_vod_categories", "get_vod_streams", "filmów") if kind == "vod"
                                               else ("get_series_categories", "get_series", "seriali"))
@@ -1468,6 +1532,17 @@ class PlayerClient(object):
                     logger.info("Player: indeks wyszukiwania %s: %s", kind, log.mask(str(e)))
             report(kind, len(cats), len(cats), "Gotowe: %s" % what)
             out[kind] = {"categories": len(cats), "items": items}
+            if whole:
+                catalog[kind] = whole
+        try:
+            if catalog:
+                store = get_store()
+                removed = store.prune_missing(catalog)
+                store.save()
+                if removed:
+                    logger.info("Player: usunieto %d martwych pozycji z historii", removed)
+        except Exception as e:  # noqa: BLE001 - sprzatanie nie psuje odswiezenia list
+            logger.warning("Player: sprzatanie list: %s", log.mask(str(e)))
         return out
 
     # ------------------------------------------------------------ wyszukiwanie

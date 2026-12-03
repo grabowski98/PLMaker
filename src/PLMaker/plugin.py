@@ -164,8 +164,37 @@ def sessionstart(reason, session=None, **kwargs):
         except Exception as exc:  # noqa: BLE001
             _log.error("Funkcje eksperymentalne: %s", log.mask(str(exc)))
         _background.start()
+        _schedule_preload()
     elif reason == 1:
         _on_shutdown()
+
+
+PRELOAD_DELAY_MS = 15000
+PRELOAD_MODULES = ("player", "provider", "settings", "worker")
+_preload_timer = None
+
+
+def preload_modules():
+    """Watek tla chwile po starcie: ciezsze moduly (bez ekranow) - inaczej pierwsze otwarcie menu trwa >1 s."""
+    import importlib
+    for name in PRELOAD_MODULES:
+        try:
+            importlib.import_module("." + name, __package__)
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("Wstepne ladowanie %s: %s", name, log.mask(str(exc)))
+    try:
+        settings.load_source()
+    except Exception as exc:  # noqa: BLE001
+        _log.debug("Wstepne ladowanie zrodla: %s", log.mask(str(exc)))
+
+
+def _schedule_preload():
+    global _preload_timer
+    try:
+        _preload_timer = compat.new_timer(lambda: compat.run_in_thread(preload_modules))
+        _preload_timer.start(PRELOAD_DELAY_MS, True)
+    except Exception as exc:  # noqa: BLE001
+        _log.debug("Wstepne ladowanie: %s", log.mask(str(exc)))
 
 
 class _Background(object):

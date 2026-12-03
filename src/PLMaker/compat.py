@@ -20,6 +20,7 @@ DATA_DIR = "/etc/enigma2/plmaker"
 EPGIMPORT_DIR = "/etc/epgimport"
 PLUGIN_DIR = "/usr/lib/enigma2/python/Plugins/Extensions/PLMaker"
 LOG_FILE = "/tmp/plmaker.log"
+ERROR_LOG_FILE = DATA_DIR + "/errors.log"     # tylko ostrzezenia i bledy; przezywa restart dekodera
 HDD_DIR = "/media/hdd"
 
 SYNC_THREADS = False                   # testy ustawiaja True
@@ -489,6 +490,8 @@ def add_popup(text: str, type_: str = "info", timeout: int = 10) -> None:
     """Notifications.AddPopup; tylko watek GUI. Tekst maskowany."""
     from . import log
     text = log.mask(text)
+    if type_ in ("error", "warning"):
+        _log().warning("Okno na TV: %s", " ".join(text.split()))
     try:
         from Tools import Notifications
         from Screens.MessageBox import MessageBox

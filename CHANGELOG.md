@@ -7,6 +7,32 @@ Sekcja danej wersji (od nagłówka `## [x.y.z]` do następnego) trafia automatyc
 na GitHubie, a wtyczka pokazuje ją na dekoderze w oknie „Aktualizacja wtyczki”. Dlatego wpisy są
 krótkie, po polsku i bez linków.
 
+## [2.2.0] - 2026-12-03
+
+### Dodane
+
+- „Aktualizacja wtyczki” w menu głównym.
+- Stan konta na dole menu głównego: zielony (aktywne) albo czerwony (wygasłe).
+- Klucze i długie linki (Telegram, Home Assistant, TMDB, napisy) z panelu WWW albo z pliku `plmaker_klucze.txt`.
+- Player: pozycje usunięte u dostawcy znikają z „Kontynuuj” i „Ostatnio oglądane” (po „Aktualizuj filmy i seriale”),
+  a w Ulubionych są oznaczone „niedostępne” (OK pyta o usunięcie).
+- Player: „Wyczyść całą listę…” pod MENU.
+- Ostrzeżenia i błędy (także treść okien z błędem) zapisują się w `/etc/enigma2/plmaker/errors.log`.
+- Log zapisuje działania menu głównego trwające ponad 200 ms.
+
+### Zmienione
+
+- Wygasłe konto: przed pobieraniem i przed odtwarzaniem wtyczka pyta dostawcę na świeżo; gdy konto dalej jest
+  wygasłe, pokazuje komunikat zamiast prób. Pilnowanie obrazu też informuje o wygasłym koncie.
+- Film, który w ogóle nie rusza, nie jest ponawiany w kółko.
+- Szybsze menu: mniej odczytów z dysku, część wtyczki ładuje się w tle po starcie, katalog wyszukiwania nie ładuje
+  się sam po wejściu w Player.
+
+### Poprawione
+
+- Okno aktualizacji nie zostaje na „Instalowanie pakietu (opkg)…” na openATV – po instalacji pojawia się pytanie
+  o restart.
+
 ## [2.1.7] - 2026-12-02
 
 ### Poprawione

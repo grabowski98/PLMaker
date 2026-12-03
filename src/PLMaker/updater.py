@@ -578,7 +578,10 @@ def clean_pyc(pdir: Optional[str] = None) -> int:
     return n
 
 
-_consoles = []                         # aktywne eConsoleAppContainer (bez referencji GC zabilby opkg)
+_consoles = []                         # aktywne Console/eConsoleAppContainer (bez referencji GC je zbierze)
+_watchdogs = []                        # timery zabezpieczajace install_ipk
+INSTALL_CHECK_S = 180                  # po tylu sekundach bez wyniku opkg sprawdzamy baze pakietow
+INSTALL_CHECK_MAX = 4                  # po tylu sprawdzeniach (12 min) ekran odpuszcza z komunikatem
 
 
 def run_console(cmd: str, on_done: Callable[[int, str], None]) -> object:
@@ -591,9 +594,14 @@ def run_console(cmd: str, on_done: Callable[[int, str], None]) -> object:
         c = _Console()
         if hasattr(c, "ePopen"):
             def cb(result, retval, extra=None):
+                if c in _consoles:
+                    _consoles.remove(c)
                 if isinstance(result, bytes):
                     result = result.decode("utf-8", "replace")
                 on_done(int(retval or 0), result or "")
+            # openATV: Console <-> eConsoleAppContainer tworza cykl bez zewnetrznej referencji - GC zbieral go
+            # przed appClosed, callback nie przychodzil i ekran stal na "Instalowanie pakietu"
+            _consoles.append(c)
             c.ePopen(cmd, cb)
             return c
     except ImportError:
@@ -660,8 +668,35 @@ def install_ipk(ipk: str, on_done: Callable[[bool, str], None]) -> None:
     except Exception:  # noqa: BLE001
         target = ""
     before = installed_version()
+    state = {"done": False, "checks": 0, "timer": None}
+
+    def stop_watchdog():
+        timer = state["timer"]
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            if timer in _watchdogs:
+                _watchdogs.remove(timer)
+            state["timer"] = None
+
+    def check():
+        """Zabezpieczenie: wynik opkg nie przyszedl - nie zostawiamy ekranu na zawsze."""
+        if state["done"]:
+            return
+        state["checks"] += 1
+        if target and installed_version() == target and files_version() == target:
+            _log.warning("brak wyniku z opkg - instalacja %s potwierdzona z bazy pakietow", target)
+            finished(0, "")
+        elif state["checks"] >= INSTALL_CHECK_MAX:
+            finished(1, "Brak odpowiedzi z opkg. Uruchom dekoder ponownie i sprawdź wersję wtyczki.")
 
     def finished(rc, output):
+        if state["done"]:
+            return
+        state["done"] = True
+        stop_watchdog()
         removed = clean_pyc()
         tail = "\n".join((output or "").strip().splitlines()[-6:])
         _log.info("opkg zakonczony kodem %s; usunieto pyc/__pycache__: %d", rc, removed)
@@ -682,7 +717,12 @@ def install_ipk(ipk: str, on_done: Callable[[bool, str], None]) -> None:
             return
         _save_cache({})          # po instalacji nowa wersja: wynik sprawdzenia nieaktualny
         on_done(True, "Zainstalowano. Zmiany zadziałają po ponownym uruchomieniu dekodera.")
+    _log.info("opkg start: %s", os.path.basename(ipk))
     run_console(install_command(ipk), finished)
+    if not state["done"]:
+        state["timer"] = compat.new_timer(check)
+        _watchdogs.append(state["timer"])
+        state["timer"].start(INSTALL_CHECK_S * 1000, False)
 
 
 def reboot(session) -> None:
